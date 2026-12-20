@@ -57,13 +57,14 @@ fun App() {
     var group by remember { mutableStateOf("") }
     var favOnly by remember { mutableStateOf(false) }
     var hideDead by remember { mutableStateOf(prefs.getBoolean("hide", true)) }
-    var favs by remember { mutableStateOf(prefs.getStringSet("favs", emptySet())!!.toSet()) }
+    var favs by remember { mutableStateOf(prefs.getStringSet("favs2", emptySet())!!.toSet()) }
     var dead by remember { mutableStateOf(prefs.getStringSet("dead", emptySet())!!.toSet()) }
     var current by remember { mutableStateOf<Channel?>(null) }
     var status by remember { mutableStateOf("Load a playlist, then tap a channel.") }
     var volume by remember { mutableStateOf(prefs.getFloat("vol", 1f)) }
     var autoSkip by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
+    var presetMenu by remember { mutableStateOf(false) }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=1500", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
@@ -71,9 +72,9 @@ fun App() {
     val visible = remember(channels, group, favOnly, query, hideDead, dead, favs, current) {
         channels.filter { c ->
             (group.isEmpty() || c.group == group) &&
-                (!favOnly || c.url in favs) &&
+                (!favOnly || c.id in favs) &&
                 (query.isBlank() || c.name.contains(query, ignoreCase = true)) &&
-                !(hideDead && c.url in dead && c != current)
+                !(hideDead && !favOnly && c.url in dead && c != current)
         }
     }
     val groups = remember(channels) { channels.map { it.group }.distinct().sorted() }
@@ -105,26 +106,34 @@ fun App() {
         current?.let { c ->
             dead = dead + c.url
             prefs.edit().putStringSet("dead", dead).apply()
-            status = "${c.name} did not play." + if (autoSkip) " Trying the next one..." else ""
-            if (autoSkip) scope.launch { delay(1000); step(1) }
+            status = "\${c.name} did not play." + if (autoSkip) " Trying the next one..." else ""
+            val alt = channels.firstOrNull { it.id == c.id && it.url !in dead }
+            if (autoSkip) scope.launch { delay(1000); if (alt != null) play(alt) else step(1) }
         }
     })
 
-    fun load() {
+    fun load(target: String = url) {
         scope.launch {
             status = "Loading playlist..."
+            url = target
             try {
                 val text = withContext(Dispatchers.IO) {
-                    val conn = URL(url.trim()).openConnection() as HttpURLConnection
+                    val conn = URL(target.trim()).openConnection() as HttpURLConnection
                     conn.connectTimeout = 15000
                     conn.readTimeout = 30000
                     conn.inputStream.bufferedReader().use { it.readText() }
                 }
                 channels = M3u.parse(text)
-                prefs.edit().putString("url", url.trim()).apply()
-                status = "${channels.size} channels loaded."
+                group = ""
+                prefs.edit().putString("url", target.trim()).apply()
+                val oldFavs = prefs.getStringSet("favs", null)
+                if (oldFavs != null) {
+                    favs = favs + channels.filter { it.url in oldFavs }.map { it.id }
+                    prefs.edit().putStringSet("favs2", favs).remove("favs").apply()
+                }
+                status = "\${channels.size} channels loaded."
             } catch (e: Exception) {
-                status = "Could not load playlist: ${e.message}"
+                status = "Could not load playlist: \${e.message}"
             }
         }
     }
@@ -132,9 +141,8 @@ fun App() {
     DisposableEffect(player) {
         player.setEventListener { e ->
             when (e.type) {
-                MediaPlayer.Event.Playing -> status = "Playing ${current?.name ?: ""}"
-                MediaPlayer.Event.EncounteredError -> onFail.value()
-                MediaPlayer.Event.EndReached -> status = "Stream ended: ${current?.name ?: ""}"
+                MediaPlayer.Event.Playing -> status = "Playing \${current?.name ?: ""}"
+                MediaPlayer.Event.EncounteredError, MediaPlayer.Event.EndReached -> onFail.value()
             }
         }
         onDispose {
@@ -148,6 +156,7 @@ fun App() {
     LaunchedEffect(Unit) { load() }
 
     Row(Modifier.fillMaxSize()) {
+        // Left: video and controls
         Column(Modifier.weight(1.6f).fillMaxHeight()) {
             AndroidView(
                 factory = { c -> VLCVideoLayout(c).also { player.attachViews(it, null, false, false) } },
@@ -176,7 +185,16 @@ fun App() {
             Text(status, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
         }
 
+        // Right: playlist, filters, channel list
         Column(Modifier.weight(1f).fillMaxHeight()) {
+            Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                OutlinedButton(onClick = { presetMenu = true }) { Text("Playlists ▾") }
+                DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
+                    presets.forEach { (n, u) ->
+                        DropdownMenuItem(text = { Text(n) }, onClick = { presetMenu = false; load(u) })
+                    }
+                }
+            }
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(url, { url = it }, Modifier.weight(1f), singleLine = true, label = { Text("Playlist URL") })
                 Spacer(Modifier.width(8.dp))
@@ -200,7 +218,7 @@ fun App() {
                 Spacer(Modifier.width(8.dp))
                 TextButton(onClick = { dead = emptySet(); prefs.edit().putStringSet("dead", dead).apply() }) { Text("Reset dead") }
             }
-            Text("${visible.size} channels", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
+            Text("\${visible.size} channels", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
             LazyColumn(Modifier.weight(1f)) {
                 items(visible) { c ->
                     Row(
@@ -217,9 +235,9 @@ fun App() {
                             Text(c.group, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         TextButton(onClick = {
-                            favs = if (c.url in favs) favs - c.url else favs + c.url
-                            prefs.edit().putStringSet("favs", favs).apply()
-                        }) { Text(if (c.url in favs) "★" else "☆") }
+                            favs = if (c.id in favs) favs - c.id else favs + c.id
+                            prefs.edit().putStringSet("favs2", favs).apply()
+                        }) { Text(if (c.id in favs) "★" else "☆") }
                     }
                 }
             }
@@ -227,7 +245,8 @@ fun App() {
     }
 }
 
-data class Channel(val name: String, val url: String, val logo: String, val group: String)
+// ---- Playlist parser ----
+data class Channel(val name: String, val url: String, val logo: String, val group: String, val id: String)
 
 object M3u {
     private val attr = Regex("""([\w-]+)="([^"]*)"""")
@@ -237,6 +256,7 @@ object M3u {
         var name = ""
         var logo = ""
         var group = ""
+        var id = ""
         var have = false
         for (raw in text.lineSequence()) {
             val l = raw.trim()
@@ -245,12 +265,34 @@ object M3u {
                 logo = a["tvg-logo"] ?: ""
                 group = (a["group-title"] ?: "").split(';').first().ifBlank { "Other" }
                 name = l.substringAfterLast(',').trim()
+                id = (a["tvg-id"] ?: "").ifBlank { name }
                 have = true
             } else if (have && l.isNotEmpty() && !l.startsWith("#")) {
-                out.add(Channel(name, l, logo, group))
+                out.add(Channel(name, l, logo, group, id))
                 have = false
             }
         }
         return out
     }
 }
+
+// ---- Playlist presets (from the iptv-org PLAYLISTS page) ----
+private const val BASE = "https://iptv-org.github.io/iptv/"
+private val categoryNames = listOf(
+    "Animation", "Auto", "Business", "Classic", "Comedy", "Cooking", "Culture", "Documentary",
+    "Education", "Entertainment", "Family", "General", "Kids", "Legislative", "Lifestyle", "Movies",
+    "Music", "News", "Outdoor", "Public", "Relax", "Religious", "Science", "Series", "Shop",
+    "Sports", "Travel", "Weather"
+)
+val presets: List<Pair<String, String>> =
+    listOf(
+        "English" to BASE + "languages/eng.m3u",
+        "Spanish" to BASE + "languages/spa.m3u",
+        "United States" to BASE + "countries/us.m3u",
+        "Canada" to BASE + "countries/ca.m3u",
+        "Mexico" to BASE + "countries/mx.m3u",
+        "Australia" to BASE + "countries/au.m3u",
+        "All channels, by category" to BASE + "index.category.m3u",
+        "All channels, by country" to BASE + "index.country.m3u",
+        "All channels, by language" to BASE + "index.language.m3u"
+    ) + categoryNames.map { "Category: $it" to BASE + "categories/" + it.lowercase() + ".m3u" }
