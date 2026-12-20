@@ -106,7 +106,7 @@ fun App() {
         current?.let { c ->
             dead = dead + c.url
             prefs.edit().putStringSet("dead", dead).apply()
-            status = "\${c.name} did not play." + if (autoSkip) " Trying the next one..." else ""
+            status = "${c.name} did not play." + if (autoSkip) " Trying the next one..." else ""
             val alt = channels.firstOrNull { it.id == c.id && it.url !in dead }
             if (autoSkip) scope.launch { delay(1000); if (alt != null) play(alt) else step(1) }
         }
@@ -131,9 +131,9 @@ fun App() {
                     favs = favs + channels.filter { it.url in oldFavs }.map { it.id }
                     prefs.edit().putStringSet("favs2", favs).remove("favs").apply()
                 }
-                status = "\${channels.size} channels loaded."
+                status = "${channels.size} channels loaded."
             } catch (e: Exception) {
-                status = "Could not load playlist: \${e.message}"
+                status = "Could not load playlist: ${e.message}"
             }
         }
     }
@@ -141,7 +141,7 @@ fun App() {
     DisposableEffect(player) {
         player.setEventListener { e ->
             when (e.type) {
-                MediaPlayer.Event.Playing -> status = "Playing \${current?.name ?: ""}"
+                MediaPlayer.Event.Playing -> status = "Playing ${current?.name ?: ""}"
                 MediaPlayer.Event.EncounteredError, MediaPlayer.Event.EndReached -> onFail.value()
             }
         }
@@ -218,7 +218,7 @@ fun App() {
                 Spacer(Modifier.width(8.dp))
                 TextButton(onClick = { dead = emptySet(); prefs.edit().putStringSet("dead", dead).apply() }) { Text("Reset dead") }
             }
-            Text("\${visible.size} channels", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
+            Text("${visible.size} channels", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
             LazyColumn(Modifier.weight(1f)) {
                 items(visible) { c ->
                     Row(
