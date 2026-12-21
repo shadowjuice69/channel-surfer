@@ -19,6 +19,19 @@ android {
         buildConfigField("String", "APP_CLIENT_ID", "\"$appClientId\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
+    signingConfigs {
+        create("stableDebug") {
+            storeFile = file("${System.getProperty("user.home")}/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("stableDebug")
+        }
+    }
     buildFeatures {
         compose = true
         buildConfig = true
