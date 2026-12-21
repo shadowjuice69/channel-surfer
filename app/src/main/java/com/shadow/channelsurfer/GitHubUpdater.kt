@@ -86,19 +86,42 @@ class GitHubUpdater(private val context: Context, private val clientId: String) 
         val url = "https://api.github.com/repos/$OWNER/$REPO/releases/assets/" + asset.id
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20000
-            readTimeout = 120000
-            instanceFollowRedirects = true
+            readTimeout = 30000
+            instanceFollowRedirects = false
             setRequestProperty("Authorization", "Bearer " + token)
             setRequestProperty("Accept", "application/octet-stream")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             setRequestProperty("User-Agent", "ChannelSurfer-Android")
         }
         val apk = File(context.cacheDir, "ChannelSurfer-update.apk")
+        var downloadConnection: HttpURLConnection? = null
         try {
             val code = connection.responseCode
-            if (code !in 200..299) error("APK download failed (" + code + ").")
-            connection.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
+            val source = if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 || code == 308
+            ) {
+                val location = connection.getHeaderField("Location")
+                    ?: error("GitHub did not provide the APK download location.")
+                connection.disconnect()
+                val redirectedUrl = URL(location)
+                if (redirectedUrl.protocol != "https") error("GitHub returned an insecure APK download location.")
+                (redirectedUrl.openConnection() as HttpURLConnection).also {
+                    downloadConnection = it
+                    it.connectTimeout = 20000
+                    it.readTimeout = 120000
+                    it.setRequestProperty("User-Agent", "ChannelSurfer-Android")
+                }
+            } else {
+                if (code !in 200..299) error("APK download failed (" + code + ").")
+                connection
+            }
+            val finalCode = if (source === connection) code else source.responseCode
+            if (finalCode !in 200..299) error("APK download failed (" + finalCode + ").")
+            source.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
         } finally {
+            downloadConnection?.disconnect()
             connection.disconnect()
         }
         if (!apk.exists() || apk.length() < 1024L) error("The downloaded APK is incomplete.")
