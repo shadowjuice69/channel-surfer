@@ -65,6 +65,8 @@ fun App() {
     var current by remember { mutableStateOf<Channel?>(null) }
     var fullScreen by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Load a playlist, then tap a channel.") }
+    var reconnectAttempts by remember { mutableIntStateOf(0) }
+    var reconnectScheduled by remember { mutableStateOf(false) }
     var volume by remember { mutableStateOf(prefs.getFloat("vol", 1f)) }
     var autoSkip by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
@@ -88,9 +90,13 @@ fun App() {
     }
     val groups = remember(channels) { channels.map { it.group }.distinct().sorted() }
 
-    fun play(c: Channel) {
+    fun play(c: Channel, isReconnect: Boolean = false) {
+        if (!isReconnect) {
+            reconnectAttempts = 0
+            reconnectScheduled = false
+        }
         current = c
-        status = "Connecting..."
+        status = if (isReconnect) "Reconnecting to ${c.name}..." else "Connecting..."
         val m = Media(libVLC, Uri.parse(c.url))
         player.media = m
         m.release()
@@ -113,11 +119,25 @@ fun App() {
 
     val onFail = rememberUpdatedState<() -> Unit>({
         current?.let { c ->
-            dead = dead + c.url
-            prefs.edit().putStringSet("dead", dead).apply()
-            status = "${c.name} did not play." + if (autoSkip) " Trying the next one..." else ""
-            val alt = channels.firstOrNull { it.id == c.id && it.url !in dead }
-            if (autoSkip) scope.launch { delay(1000); if (alt != null) play(alt) else step(1) }
+            if (!reconnectScheduled && reconnectAttempts < 3) {
+                reconnectAttempts += 1
+                reconnectScheduled = true
+                val attempt = reconnectAttempts
+                status = "Stream interrupted. Reconnecting to ${c.name} (attempt $attempt of 3)..."
+                scope.launch {
+                    delay(2000L * attempt)
+                    if (current?.url == c.url) {
+                        reconnectScheduled = false
+                        play(c, isReconnect = true)
+                    }
+                }
+            } else if (!reconnectScheduled) {
+                dead = dead + c.url
+                prefs.edit().putStringSet("dead", dead).apply()
+                status = "${c.name} could not reconnect after 3 attempts." + if (autoSkip) " Trying the next one..." else ""
+                val alt = channels.firstOrNull { it.id == c.id && it.url !in dead }
+                if (autoSkip) scope.launch { delay(1000); if (alt != null) play(alt) else step(1) }
+            }
         }
     })
 
@@ -150,7 +170,11 @@ fun App() {
     DisposableEffect(player) {
         player.setEventListener { e ->
             when (e.type) {
-                MediaPlayer.Event.Playing -> status = "Playing ${current?.name ?: ""}"
+                MediaPlayer.Event.Playing -> {
+                    reconnectAttempts = 0
+                    reconnectScheduled = false
+                    status = "Playing ${current?.name ?: ""}"
+                }
                 MediaPlayer.Event.EncounteredError, MediaPlayer.Event.EndReached -> onFail.value()
             }
         }
