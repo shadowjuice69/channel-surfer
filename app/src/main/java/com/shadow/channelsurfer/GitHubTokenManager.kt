@@ -28,6 +28,13 @@ import javax.crypto.spec.GCMParameterSpec
 class GitHubTokenManager(context: Context, private val clientId: String) {
     private val prefs = context.applicationContext.getSharedPreferences("github_auth", Context.MODE_PRIVATE)
 
+    /** True when an encrypted GitHub sign-in bundle is saved on this device. */
+    @Synchronized
+    fun hasSavedToken(): Boolean {
+        val saved = readEncrypted() ?: return false
+        return saved.optString("access_token").isNotBlank() && saved.optString("refresh_token").isNotBlank()
+    }
+
     @Synchronized
     fun getAccessToken(): String? {
         val saved = readEncrypted() ?: return null
