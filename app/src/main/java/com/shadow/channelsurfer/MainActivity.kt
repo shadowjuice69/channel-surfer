@@ -30,6 +30,12 @@ import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player as Media3Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.ui.PlayerView
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -71,6 +77,9 @@ fun App() {
     var lastVideoProgressAt by remember { mutableLongStateOf(0L) }
     var nextStallRecoveryAt by remember { mutableLongStateOf(0L) }
     var stallRecoveryScheduled by remember { mutableStateOf(false) }
+    var useMedia3 by remember { mutableStateOf(false) }
+    var media3RetryAttempt by remember { mutableIntStateOf(0) }
+    var media3RetryScheduled by remember { mutableStateOf(false) }
     var volume by remember { mutableStateOf(prefs.getFloat("vol", 1f)) }
     var autoSkip by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
@@ -82,6 +91,15 @@ fun App() {
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
+    val media3Player = remember {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15000, 50000, 2500, 5000)
+            .build()
+        ExoPlayer.Builder(ctx)
+            .setLoadControl(loadControl)
+            .build()
+            .apply { setWakeMode(C.WAKE_MODE_NETWORK) }
+    }
 
     val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current) {
         channels.filter { c ->
@@ -102,14 +120,38 @@ fun App() {
             lastVideoProgressAt = 0L
             nextStallRecoveryAt = 0L
             stallRecoveryScheduled = false
+            media3RetryAttempt = 0
+            media3RetryScheduled = false
         }
         current = c
+        val hls = c.url.contains(".m3u8", ignoreCase = true) ||
+            c.url.contains("format=m3u8", ignoreCase = true) ||
+            c.url.contains("type=hls", ignoreCase = true)
+        useMedia3 = hls
         status = if (isReconnect) "Reconnecting to ${c.name}..." else "Connecting..."
-        val m = Media(libVLC, Uri.parse(c.url))
-        player.media = m
-        m.release()
-        player.play()
-        player.volume = (volume * 100).toInt()
+        if (hls) {
+            player.stop()
+            val item = MediaItem.Builder()
+                .setUri(c.url)
+                .setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        .setTargetOffsetMs(5000)
+                        .setMinPlaybackSpeed(0.97f)
+                        .setMaxPlaybackSpeed(1.03f)
+                        .build()
+                )
+                .build()
+            media3Player.setMediaItem(item)
+            media3Player.prepare()
+            media3Player.playWhenReady = true
+        } else {
+            media3Player.stop()
+            val m = Media(libVLC, Uri.parse(c.url))
+            player.media = m
+            m.release()
+            player.play()
+            player.volume = (volume * 100).toInt()
+        }
     }
 
     fun step(d: Int) {
@@ -175,7 +217,36 @@ fun App() {
         }
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, media3Player) {
+        media3Player.addListener(object : Media3Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Media3Player.STATE_READY && useMedia3) {
+                    status = "Playing ${current?.name ?: ""}"
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val channel = current ?: return
+                if (!useMedia3 || media3RetryScheduled) return
+                media3RetryScheduled = true
+                media3RetryAttempt = (media3RetryAttempt + 1).coerceAtMost(6)
+                val waitMs = (1000L shl (media3RetryAttempt - 1)).coerceAtMost(30000L)
+                status = "HLS interrupted. Reconnecting to ${channel.name}..."
+                scope.launch {
+                    delay(waitMs)
+                    if (useMedia3 && current?.url == channel.url) {
+                        val item = media3Player.currentMediaItem
+                        if (item != null) {
+                            media3Player.stop()
+                            media3Player.setMediaItem(item)
+                            media3Player.prepare()
+                            media3Player.playWhenReady = true
+                        }
+                    }
+                    media3RetryScheduled = false
+                }
+            }
+        })
         player.setEventListener { e ->
             when (e.type) {
                 MediaPlayer.Event.Playing -> {
@@ -190,6 +261,7 @@ fun App() {
             player.setEventListener(null)
             player.stop()
             player.detachViews()
+            media3Player.release()
             player.release()
             libVLC.release()
         }
@@ -198,7 +270,8 @@ fun App() {
 
     // Watch actual video output, not just VLC's playback clock. TimeChanged can
     // continue firing while the displayed picture is frozen.
-    LaunchedEffect(player, current?.url) {
+    LaunchedEffect(player, current?.url, useMedia3) {
+        if (useMedia3) return@LaunchedEffect
         val watchedUrl = current?.url ?: return@LaunchedEffect
         while (current?.url == watchedUrl) {
             delay(5000L)
@@ -273,10 +346,22 @@ fun App() {
         // Left: video and controls
         Column(Modifier.weight(if (fullScreen) 1f else 1.6f).fillMaxHeight()) {
             Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black)) {
-                AndroidView(
-                    factory = { c -> VLCVideoLayout(c).also { player.attachViews(it, null, false, false) } },
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (useMedia3) {
+                    AndroidView(
+                        factory = { c -> PlayerView(c).apply {
+                            useController = false
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                            player = media3Player
+                        } },
+                        update = { it.player = media3Player },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    AndroidView(
+                        factory = { c -> VLCVideoLayout(c).also { player.attachViews(it, null, false, false) } },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 TextButton(
                     onClick = { fullScreen = !fullScreen },
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
