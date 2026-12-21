@@ -4,6 +4,8 @@ on:
     branches:
       - main
       - feature/private-github-updater
+    tags:
+      - 'v*'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -53,11 +55,11 @@ jobs:
           path: ChannelSurfer-v${{ github.run_number }}.apk
           if-no-files-found: error
       - name: Publish private GitHub release
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ github.run_number }}
-          name: Channel Surfer v${{ github.run_number }}
+          tag_name: ${{ github.ref_name }}
+          name: Channel Surfer ${{ github.ref_name }}
           body: |
             Private Channel Surfer Android update.
             Install through the in-app updater after signing in with GitHub.
