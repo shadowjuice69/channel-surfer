@@ -65,6 +65,7 @@ fun App() {
     var autoSkip by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
     var presetMenu by remember { mutableStateOf(false) }
+    var updaterOpen by remember { mutableStateOf(false) }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=1500", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
@@ -187,6 +188,9 @@ fun App() {
 
         // Right: playlist, filters, channel list
         Column(Modifier.weight(1f).fillMaxHeight()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
+                OutlinedButton(onClick = { updaterOpen = true }) { Text("App updates") }
+            }
             Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                 OutlinedButton(onClick = { presetMenu = true }) { Text("Playlists ▾") }
                 DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
@@ -243,6 +247,7 @@ fun App() {
             }
         }
     }
+    if (updaterOpen) UpdaterDialog(onDismiss = { updaterOpen = false })
 }
 
 // ---- Playlist parser ----
