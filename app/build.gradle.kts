@@ -16,7 +16,7 @@ android {
         targetSdk = 34
         versionCode = ciVersionCode
         versionName = "1.0.$ciVersionCode"
-        buildConfigField("String", "GITHUB_APP_CLIENT_ID", "\"SET_GITHUB_APP_CLIENT_ID\"")
+        buildConfigField("String", "GITHUB_APP_CLIENT_ID", "\"$appClientId\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     buildFeatures {
