@@ -141,6 +141,7 @@ fun App() {
                         .build()
                 )
                 .build()
+            media3Player.volume = volume
             media3Player.setMediaItem(item)
             media3Player.prepare()
             media3Player.playWhenReady = true
