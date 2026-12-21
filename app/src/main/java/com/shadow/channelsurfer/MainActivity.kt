@@ -66,6 +66,9 @@ fun App() {
     var menu by remember { mutableStateOf(false) }
     var presetMenu by remember { mutableStateOf(false) }
     var updaterOpen by remember { mutableStateOf(false) }
+    var catalogOpen by remember { mutableStateOf(false) }
+    var customDialogOpen by remember { mutableStateOf(false) }
+    var customPlaylists by remember { mutableStateOf(decodeSavedPlaylists(prefs.getString("custom_playlists", "[]") ?: "[]")) }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=1500", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
@@ -188,7 +191,8 @@ fun App() {
 
         // Right: playlist, filters, channel list
         Column(Modifier.weight(1f).fillMaxHeight()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { catalogOpen = true }) { Text("Browse all") }
                 OutlinedButton(onClick = { updaterOpen = true }) { Text("App updates") }
             }
             Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
@@ -197,6 +201,14 @@ fun App() {
                     presets.forEach { (n, u) ->
                         DropdownMenuItem(text = { Text(n) }, onClick = { presetMenu = false; load(u) })
                     }
+                    customPlaylists.forEach { saved ->
+                        DropdownMenuItem(text = { Text(saved.name) }, onClick = { presetMenu = false; load(saved.url) })
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text("Add / manage my playlists...") }, onClick = {
+                        presetMenu = false
+                        customDialogOpen = true
+                    })
                 }
             }
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -248,6 +260,22 @@ fun App() {
         }
     }
     if (updaterOpen) UpdaterDialog(onDismiss = { updaterOpen = false })
+    if (catalogOpen) PlaylistCatalogDialog(
+        onChoose = { _, selectedUrl -> catalogOpen = false; load(selectedUrl) },
+        onDismiss = { catalogOpen = false }
+    )
+    if (customDialogOpen) CustomPlaylistDialog(
+        saved = customPlaylists,
+        onSave = { name, savedUrl ->
+            customPlaylists = customPlaylists.filterNot { it.name.equals(name, true) || it.url == savedUrl } + SavedPlaylist(name, savedUrl)
+            prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+        },
+        onRemove = { item ->
+            customPlaylists = customPlaylists - item
+            prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+        },
+        onDismiss = { customDialogOpen = false }
+    )
 }
 
 // ---- Playlist parser ----
