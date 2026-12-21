@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 fun UpdaterDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val updater = remember { GitHubUpdater(context, BuildConfig.GITHUB_APP_CLIENT_ID) }
+    val updater = remember { GitHubUpdater(context, BuildConfig.APP_CLIENT_ID) }
     var message by remember { mutableStateOf("Sign in once to check private app updates.") }
     var busy by remember { mutableStateOf(false) }
     var device by remember { mutableStateOf<GitHubUpdater.DeviceCode?>(null) }
