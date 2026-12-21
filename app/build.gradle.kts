@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ciVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+val appClientId = System.getenv("APP_CLIENT_ID") ?: "SET_APP_CLIENT_ID"
+
 android {
     namespace = "com.shadow.channelsurfer"
     compileSdk = 34
@@ -11,16 +14,20 @@ android {
         applicationId = "com.shadow.channelsurfer"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = ciVersionCode
+        versionName = "1.0.$ciVersionCode"
+        buildConfigField("String", "APP_CLIENT_ID", "\"$appClientId\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
 }
 
 dependencies {
@@ -28,6 +35,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.2")
+    implementation("androidx.core:core-ktx:1.13.1")
     implementation("org.videolan.android:libvlc-all:3.6.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
 }
