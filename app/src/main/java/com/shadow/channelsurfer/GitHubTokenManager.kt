@@ -46,7 +46,7 @@ class GitHubTokenManager(context: Context, private val clientId: String) {
 
         val refresh = saved.optString("refresh_token")
         val refreshExpiry = saved.optLong("refresh_expires_at", 0L)
-        if (refresh.isBlank() || refreshExpiry <= now || clientId.isBlank() || clientId == "SET_GITHUB_APP_CLIENT_ID") {
+        if (refresh.isBlank() || refreshExpiry <= now || clientId.isBlank() || clientId == "SET_APP_CLIENT_ID") {
             if (refreshExpiry in 1L..now) clear()
             return null
         }
