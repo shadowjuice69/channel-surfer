@@ -60,6 +60,8 @@ fun App() {
     var hideDead by remember { mutableStateOf(prefs.getBoolean("hide", true)) }
     var favs by remember { mutableStateOf(prefs.getStringSet("favs2", emptySet())!!.toSet()) }
     var dead by remember { mutableStateOf(prefs.getStringSet("dead", emptySet())!!.toSet()) }
+    var removed by remember { mutableStateOf(prefs.getStringSet("removed_channels", emptySet())!!.toSet()) }
+    var removeTarget by remember { mutableStateOf<Channel?>(null) }
     var current by remember { mutableStateOf<Channel?>(null) }
     var fullScreen by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Load a playlist, then tap a channel.") }
@@ -75,12 +77,13 @@ fun App() {
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=1500", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
 
-    val visible = remember(channels, group, favOnly, query, hideDead, dead, favs, current) {
+    val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current) {
         channels.filter { c ->
             (group.isEmpty() || c.group == group) &&
                 (!favOnly || c.id in favs) &&
                 (query.isBlank() || c.name.contains(query, ignoreCase = true)) &&
-                !(hideDead && !favOnly && c.url in dead && c != current)
+                !(hideDead && !favOnly && c.url in dead && c != current) &&
+                c.url !in removed
         }
     }
     val groups = remember(channels) { channels.map { it.group }.distinct().sorted() }
@@ -244,6 +247,7 @@ fun App() {
                 FilterChip(selected = hideDead, onClick = { hideDead = !hideDead; prefs.edit().putBoolean("hide", hideDead).apply() }, label = { Text("Hide dead") })
                 Spacer(Modifier.width(8.dp))
                 TextButton(onClick = { dead = emptySet(); prefs.edit().putStringSet("dead", dead).apply() }) { Text("Reset dead") }
+                TextButton(onClick = { removed = emptySet(); prefs.edit().putStringSet("removed_channels", removed).apply() }) { Text("Restore removed") }
             }
             Text("${visible.size} channels", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
             LazyColumn(Modifier.weight(1f)) {
@@ -265,6 +269,7 @@ fun App() {
                             favs = if (c.id in favs) favs - c.id else favs + c.id
                             prefs.edit().putStringSet("favs2", favs).apply()
                         }) { Text(if (c.id in favs) "★" else "☆") }
+                        TextButton(onClick = { removeTarget = c }) { Text("Remove") }
                     }
                 }
             }
@@ -275,6 +280,23 @@ fun App() {
         onChoose = { _, selectedUrl -> catalogOpen = false; load(selectedUrl) },
         onDismiss = { catalogOpen = false }
     )
+    if (removeTarget != null) {
+        val target = removeTarget!!
+        AlertDialog(
+            onDismissRequest = { removeTarget = null },
+            title = { Text("Remove channel?") },
+            text = { Text("Remove ${target.name} from this playlist view? It will stay removed when this playlist is loaded again. You can restore removed channels with the Restore removed button.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removed = removed + target.url
+                    prefs.edit().putStringSet("removed_channels", removed).apply()
+                    status = "${target.name} removed from the channel list."
+                    removeTarget = null
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { removeTarget = null }) { Text("Cancel") } }
+        )
+    }
     if (customDialogOpen) CustomPlaylistDialog(
         saved = customPlaylists,
         onSave = { name, savedUrl ->
