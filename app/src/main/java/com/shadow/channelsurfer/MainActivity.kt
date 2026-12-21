@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -60,6 +61,7 @@ fun App() {
     var favs by remember { mutableStateOf(prefs.getStringSet("favs2", emptySet())!!.toSet()) }
     var dead by remember { mutableStateOf(prefs.getStringSet("dead", emptySet())!!.toSet()) }
     var current by remember { mutableStateOf<Channel?>(null) }
+    var fullScreen by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Load a playlist, then tap a channel.") }
     var volume by remember { mutableStateOf(prefs.getFloat("vol", 1f)) }
     var autoSkip by remember { mutableStateOf(true) }
@@ -158,14 +160,22 @@ fun App() {
         }
     }
     LaunchedEffect(Unit) { load() }
+    BackHandler(enabled = fullScreen) { fullScreen = false }
 
     Row(Modifier.fillMaxSize()) {
         // Left: video and controls
-        Column(Modifier.weight(1.6f).fillMaxHeight()) {
-            AndroidView(
-                factory = { c -> VLCVideoLayout(c).also { player.attachViews(it, null, false, false) } },
-                modifier = Modifier.fillMaxWidth().weight(1f).background(Color.Black)
-            )
+        Column(Modifier.weight(if (fullScreen) 1f else 1.6f).fillMaxHeight()) {
+            Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black)) {
+                AndroidView(
+                    factory = { c -> VLCVideoLayout(c).also { player.attachViews(it, null, false, false) } },
+                    modifier = Modifier.fillMaxSize()
+                )
+                TextButton(
+                    onClick = { fullScreen = !fullScreen },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                ) { Text(if (fullScreen) "Exit full screen" else "Full screen") }
+            }
+            if (!fullScreen) {
             Text(
                 current?.name ?: "Pick a channel",
                 Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -187,10 +197,11 @@ fun App() {
                 )
             }
             Text(status, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+            }
         }
 
         // Right: playlist, filters, channel list
-        Column(Modifier.weight(1f).fillMaxHeight()) {
+        if (!fullScreen) Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { catalogOpen = true }) { Text("Browse all") }
                 OutlinedButton(onClick = { updaterOpen = true }) { Text("App updates") }
