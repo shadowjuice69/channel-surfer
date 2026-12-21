@@ -25,7 +25,7 @@ class GitHubUpdater(private val context: Context, private val clientId: String) 
     fun beginDeviceAuthorization(): DeviceCode {
         requireConfigured()
         val response = request("https://github.com/login/device/code", "POST",
-            "client_id=" + enc(clientId) + "")
+            "client_id=" + enc(clientId) + "&scope=" + enc("offline_access"))
         if (response.code !in 200..299) error("GitHub sign-in could not start (" + response.code + ").")
         val body = JSONObject(response.body)
         return DeviceCode(body.getString("device_code"), body.getString("user_code"),
