@@ -17,6 +17,8 @@ import java.net.URLEncoder
 class GitHubUpdater(private val context: Context, private val clientId: String) {
     private val tokens = GitHubTokenManager(context, clientId)
 
+    fun hasSavedSignIn(): Boolean = tokens.hasSavedToken()
+
     data class DeviceCode(val deviceCode: String, val userCode: String, val verificationUri: String, val interval: Long, val expiresIn: Long)
     data class ReleaseAsset(val id: Long, val name: String, val size: Long, val versionCode: Int)
 
