@@ -30,7 +30,6 @@ import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player as Media3Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -98,7 +97,6 @@ fun App() {
         ExoPlayer.Builder(ctx)
             .setLoadControl(loadControl)
             .build()
-            .apply { setWakeMode(C.WAKE_MODE_NETWORK) }
     }
 
     val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current) {
@@ -130,6 +128,7 @@ fun App() {
         useMedia3 = hls
         status = if (isReconnect) "Reconnecting to ${c.name}..." else "Connecting..."
         if (hls) {
+            player.detachViews()
             player.stop()
             val item = MediaItem.Builder()
                 .setUri(c.url)
@@ -383,7 +382,7 @@ fun App() {
                 Spacer(Modifier.width(12.dp))
                 Slider(
                     value = volume,
-                    onValueChange = { volume = it; player.volume = (it * 100).toInt() },
+                    onValueChange = { volume = it; player.volume = (it * 100).toInt(); media3Player.volume = it },
                     onValueChangeFinished = { prefs.edit().putFloat("vol", volume).apply() },
                     modifier = Modifier.weight(1f)
                 )
