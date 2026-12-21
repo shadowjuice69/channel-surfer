@@ -118,7 +118,7 @@ class GitHubUpdater(private val context: Context, private val clientId: String) 
     }
 
     private fun requireConfigured() {
-        if (clientId.isBlank() || clientId == "SET_GITHUB_APP_CLIENT_ID") error("The GitHub App Client ID has not been configured yet.")
+        if (clientId.isBlank() || clientId == "SET_APP_CLIENT_ID") error("The GitHub App Client ID has not been configured yet.")
     }
 
     private fun request(url: String, method: String, form: String? = null, token: String? = null): HttpResult {
