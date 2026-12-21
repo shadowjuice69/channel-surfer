@@ -3,6 +3,7 @@ package com.shadow.channelsurfer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,8 +50,8 @@ fun PlaylistCatalogDialog(onChoose: (String, String) -> Unit, onDismiss: () -> U
                 OutlinedTextField(value = search, onValueChange = { search = it },
                     modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Find country, language or category") })
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("All", "Countries", "Languages", "Categories").forEach { kind ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(listOf("All", "Countries", "Regions", "Subdivisions", "Cities", "Languages", "Categories")) { kind ->
                         FilterChip(selected = filter == kind, onClick = { filter = kind }, label = { Text(kind) })
                     }
                 }
@@ -80,12 +81,15 @@ private fun fetchPlaylistCatalog(): List<PlaylistEntry> {
     } finally {
         connection.disconnect()
     }
-    val pattern = Regex("""https://iptv-org\.github\.io/iptv/(countries|languages|categories)/([a-z0-9-]+)\.m3u""", RegexOption.IGNORE_CASE)
+    val pattern = Regex("""https://iptv-org\.github\.io/iptv/(countries|languages|categories|regions|subdivisions|cities)/([a-z0-9-]+)\.m3u""", RegexOption.IGNORE_CASE)
     val found = LinkedHashMap<String, PlaylistEntry>()
     markdown.lineSequence().forEach { line ->
         val match = pattern.find(line) ?: return@forEach
         val kind = when (match.groupValues[1].lowercase()) {
             "countries" -> "Countries"
+            "regions" -> "Regions"
+            "subdivisions" -> "Subdivisions"
+            "cities" -> "Cities"
             "languages" -> "Languages"
             else -> "Categories"
         }
