@@ -30,16 +30,22 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$DEBUG_KEYSTORE_BASE64" || { echo "Missing DEBUG_KEYSTORE_BASE64 repository secret"; exit 1; }
-          mkdir -p "$HOME/.android"
-          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
-          test -s "$HOME/.android/debug.keystore"
+          JAVA_USER_HOME="$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^[[:space:]]*user.home = //p' | head -n 1)"
+          test -n "$JAVA_USER_HOME" || { echo "Could not determine Java user.home"; exit 1; }
+          echo "Shell HOME: $HOME"
+          echo "Java user.home: $JAVA_USER_HOME"
+          mkdir -p "$JAVA_USER_HOME/.android"
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$JAVA_USER_HOME/.android/debug.keystore"
+          chmod 600 "$JAVA_USER_HOME/.android/debug.keystore"
+          test -s "$JAVA_USER_HOME/.android/debug.keystore"
       - name: Verify stable signing certificate
         shell: bash
         run: |
           set -euo pipefail
+          JAVA_USER_HOME="$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^[[:space:]]*user.home = //p' | head -n 1)"
+          test -n "$JAVA_USER_HOME" || { echo "Could not determine Java user.home"; exit 1; }
           keytool -list -v \
-            -keystore "$HOME/.android/debug.keystore" \
+            -keystore "$JAVA_USER_HOME/.android/debug.keystore" \
             -storepass android \
             -alias androiddebugkey | grep 'SHA256:'
       - uses: gradle/actions/setup-gradle@v4
