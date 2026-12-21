@@ -65,6 +65,12 @@ fun App() {
     var current by remember { mutableStateOf<Channel?>(null) }
     var fullScreen by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Load a playlist, then tap a channel.") }
+    var reconnectAttempts by remember { mutableIntStateOf(0) }
+    var reconnectScheduled by remember { mutableStateOf(false) }
+    var lastDisplayedPictures by remember { mutableIntStateOf(-1) }
+    var lastVideoProgressAt by remember { mutableLongStateOf(0L) }
+    var nextStallRecoveryAt by remember { mutableLongStateOf(0L) }
+    var stallRecoveryScheduled by remember { mutableStateOf(false) }
     var volume by remember { mutableStateOf(prefs.getFloat("vol", 1f)) }
     var autoSkip by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
@@ -74,7 +80,7 @@ fun App() {
     var customDialogOpen by remember { mutableStateOf(false) }
     var customPlaylists by remember { mutableStateOf(decodeSavedPlaylists(prefs.getString("custom_playlists", "[]") ?: "[]")) }
 
-    val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=1500", "--http-reconnect")) }
+    val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
 
     val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current) {
@@ -88,9 +94,17 @@ fun App() {
     }
     val groups = remember(channels) { channels.map { it.group }.distinct().sorted() }
 
-    fun play(c: Channel) {
+    fun play(c: Channel, isReconnect: Boolean = false) {
+        if (!isReconnect) {
+            reconnectAttempts = 0
+            reconnectScheduled = false
+            lastDisplayedPictures = -1
+            lastVideoProgressAt = 0L
+            nextStallRecoveryAt = 0L
+            stallRecoveryScheduled = false
+        }
         current = c
-        status = "Connecting..."
+        status = if (isReconnect) "Reconnecting to ${c.name}..." else "Connecting..."
         val m = Media(libVLC, Uri.parse(c.url))
         player.media = m
         m.release()
@@ -113,11 +127,25 @@ fun App() {
 
     val onFail = rememberUpdatedState<() -> Unit>({
         current?.let { c ->
-            dead = dead + c.url
-            prefs.edit().putStringSet("dead", dead).apply()
-            status = "${c.name} did not play." + if (autoSkip) " Trying the next one..." else ""
-            val alt = channels.firstOrNull { it.id == c.id && it.url !in dead }
-            if (autoSkip) scope.launch { delay(1000); if (alt != null) play(alt) else step(1) }
+            if (!reconnectScheduled && reconnectAttempts < 3) {
+                reconnectAttempts += 1
+                reconnectScheduled = true
+                val attempt = reconnectAttempts
+                status = "Stream interrupted. Reconnecting to ${c.name} (attempt $attempt of 3)..."
+                scope.launch {
+                    delay(2000L * attempt)
+                    if (current?.url == c.url) {
+                        reconnectScheduled = false
+                        play(c, isReconnect = true)
+                    }
+                }
+            } else if (!reconnectScheduled) {
+                dead = dead + c.url
+                prefs.edit().putStringSet("dead", dead).apply()
+                status = "${c.name} could not reconnect after 3 attempts." + if (autoSkip) " Trying the next one..." else ""
+                val alt = channels.firstOrNull { it.id == c.id && it.url !in dead }
+                if (autoSkip) scope.launch { delay(1000); if (alt != null) play(alt) else step(1) }
+            }
         }
     })
 
@@ -150,7 +178,11 @@ fun App() {
     DisposableEffect(player) {
         player.setEventListener { e ->
             when (e.type) {
-                MediaPlayer.Event.Playing -> status = "Playing ${current?.name ?: ""}"
+                MediaPlayer.Event.Playing -> {
+                    reconnectAttempts = 0
+                    reconnectScheduled = false
+                    status = "Playing ${current?.name ?: ""}"
+                }
                 MediaPlayer.Event.EncounteredError, MediaPlayer.Event.EndReached -> onFail.value()
             }
         }
@@ -163,6 +195,78 @@ fun App() {
         }
     }
     LaunchedEffect(Unit) { load() }
+
+    // Watch actual video output, not just VLC's playback clock. TimeChanged can
+    // continue firing while the displayed picture is frozen.
+    LaunchedEffect(player, current?.url) {
+        val watchedUrl = current?.url ?: return@LaunchedEffect
+        while (current?.url == watchedUrl) {
+            delay(5000L)
+            if (current?.url != watchedUrl || !player.isPlaying || stallRecoveryScheduled) continue
+
+            val activeMedia = player.media ?: continue
+            val stats = try {
+                activeMedia.getStats()
+            } catch (_: Exception) {
+                null
+            } finally {
+                activeMedia.release()
+            } ?: continue
+
+            val now = System.currentTimeMillis()
+            val displayed = stats.displayedPictures
+
+            // Wait until VLC has produced video at least once. Audio-only streams
+            // and streams that have not opened video are not treated as frozen.
+            if (lastDisplayedPictures < 0) {
+                lastDisplayedPictures = displayed
+                if (stats.decodedVideo > 0 || displayed > 0) lastVideoProgressAt = now
+                continue
+            }
+
+            if (displayed > lastDisplayedPictures) {
+                lastDisplayedPictures = displayed
+                lastVideoProgressAt = now
+                continue
+            }
+
+            if (displayed < lastDisplayedPictures) {
+                // VLC may reset counters when it changes an internal stream/track.
+                lastDisplayedPictures = displayed
+                lastVideoProgressAt = now
+                continue
+            }
+
+            if (lastVideoProgressAt == 0L && stats.decodedVideo > 0) {
+                lastVideoProgressAt = now
+                continue
+            }
+
+            // A 30-second grace period avoids reacting to brief buffering or
+            // normal HLS segment/ad transitions. Retry the same channel, then
+            // wait at least 90 seconds before considering another recovery.
+            if (lastVideoProgressAt > 0L &&
+                now - lastVideoProgressAt >= 30000L &&
+                now >= nextStallRecoveryAt &&
+                !reconnectScheduled
+            ) {
+                val channel = current ?: break
+                stallRecoveryScheduled = true
+                nextStallRecoveryAt = now + 90000L
+                status = "Video appears frozen. Reconnecting to ${channel.name}..."
+                delay(1500L)
+                if (current?.url == watchedUrl) {
+                    lastDisplayedPictures = -1
+                    lastVideoProgressAt = 0L
+                    stallRecoveryScheduled = false
+                    play(channel, isReconnect = true)
+                } else {
+                    stallRecoveryScheduled = false
+                }
+            }
+        }
+    }
+
     BackHandler(enabled = fullScreen) { fullScreen = false }
 
     Row(Modifier.fillMaxSize()) {
