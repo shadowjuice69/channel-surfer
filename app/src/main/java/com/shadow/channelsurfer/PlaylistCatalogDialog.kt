@@ -90,8 +90,11 @@ private fun fetchPlaylistCatalog(): List<PlaylistEntry> {
             else -> "Categories"
         }
         val before = line.substring(0, match.range.first)
-        val name = before.substringBefore("<code>").substringAfterLast("|").trim()
-            .removePrefix("-").trim().ifBlank { match.groupValues[2].replace('-', ' ').replaceFirstChar { it.uppercase() } }
+        val name = if (before.contains("|")) {
+            before.split("|").map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+        } else {
+            before.removePrefix("-").trim()
+        }.ifBlank { match.groupValues[2].replace('-', ' ').replaceFirstChar { it.uppercase() } }
         val url = match.value
         if (name.isNotBlank()) found[url] = PlaylistEntry(name, url, kind)
     }
