@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ciVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+val appClientId = System.getenv("GITHUB_APP_CLIENT_ID") ?: "SET_GITHUB_APP_CLIENT_ID"
+
 android {
     namespace = "com.shadow.channelsurfer"
     compileSdk = 34
@@ -11,8 +14,8 @@ android {
         applicationId = "com.shadow.channelsurfer"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = ciVersionCode
+        versionName = "1.0.$ciVersionCode"
         buildConfigField("String", "GITHUB_APP_CLIENT_ID", "\"SET_GITHUB_APP_CLIENT_ID\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
