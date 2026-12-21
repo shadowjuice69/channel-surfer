@@ -352,7 +352,7 @@ fun App() {
                         factory = { c -> PlayerView(c).apply {
                             useController = false
                             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                            player = media3Player
+                            this.player = media3Player
                         } },
                         update = { it.player = media3Player },
                         modifier = Modifier.fillMaxSize()
