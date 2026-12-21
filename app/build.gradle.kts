@@ -5,7 +5,7 @@ plugins {
 }
 
 val ciVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-val appClientId = System.getenv("GITHUB_APP_CLIENT_ID") ?: "SET_GITHUB_APP_CLIENT_ID"
+val appClientId = System.getenv("APP_CLIENT_ID") ?: "SET_APP_CLIENT_ID"
 
 android {
     namespace = "com.shadow.channelsurfer"
@@ -16,7 +16,7 @@ android {
         targetSdk = 34
         versionCode = ciVersionCode
         versionName = "1.0.$ciVersionCode"
-        buildConfigField("String", "GITHUB_APP_CLIENT_ID", "\"$appClientId\"")
+        buildConfigField("String", "APP_CLIENT_ID", "\"$appClientId\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     buildFeatures {
