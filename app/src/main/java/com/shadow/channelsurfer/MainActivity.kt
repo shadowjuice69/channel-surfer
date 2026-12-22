@@ -83,6 +83,7 @@ fun App() {
     var volume by remember { mutableStateOf(prefs.getFloat("vol", 1f)) }
     var autoSkip by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
     var presetMenu by remember { mutableStateOf(false) }
     var updaterOpen by remember { mutableStateOf(false) }
     var catalogOpen by remember { mutableStateOf(false) }
@@ -476,50 +477,80 @@ fun App() {
 
         // Right: playlist, filters, channel list
         if (!fullScreen) Column(Modifier.weight(1f).fillMaxHeight()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { catalogOpen = true }) { Text("Browse all") }
-                OutlinedButton(onClick = { updaterOpen = true }) { Text("App updates") }
-            }
-            Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                OutlinedButton(onClick = { presetMenu = true }) { Text("Playlists ▾") }
-                DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
-                    presets.forEach { (n, u) ->
-                        DropdownMenuItem(text = { Text(n) }, onClick = { presetMenu = false; load(u) })
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(onClick = { catalogOpen = true }) { Text("Browse all", maxLines = 1, softWrap = false) }
+                OutlinedButton(onClick = { updaterOpen = true }) { Text("App updates", maxLines = 1, softWrap = false) }
+                Box {
+                    OutlinedButton(onClick = { presetMenu = true }) { Text("Playlists ▾", maxLines = 1, softWrap = false) }
+                    DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
+                        presets.forEach { (n, u) ->
+                            DropdownMenuItem(text = { Text(n) }, onClick = { presetMenu = false; load(u) })
+                        }
+                        customPlaylists.forEach { saved ->
+                            DropdownMenuItem(text = { Text(saved.name) }, onClick = { presetMenu = false; load(saved.url) })
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(text = { Text("Add / manage my playlists...") }, onClick = {
+                            presetMenu = false
+                            customDialogOpen = true
+                        })
                     }
-                    customPlaylists.forEach { saved ->
-                        DropdownMenuItem(text = { Text(saved.name) }, onClick = { presetMenu = false; load(saved.url) })
-                    }
-                    HorizontalDivider()
-                    DropdownMenuItem(text = { Text("Add / manage my playlists...") }, onClick = {
-                        presetMenu = false
-                        customDialogOpen = true
-                    })
                 }
             }
-            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(url, { url = it }, Modifier.weight(1f), singleLine = true, label = { Text("Playlist URL") })
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { load() }) { Text("Load") }
+                Button(onClick = { load() }) { Text("Load", maxLines = 1, softWrap = false) }
             }
-            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(query, { query = it }, Modifier.weight(1f), singleLine = true, label = { Text("Search") })
                 Spacer(Modifier.width(8.dp))
                 Box {
-                    OutlinedButton(onClick = { menu = true }) { Text(if (group.isEmpty()) "All groups" else group, maxLines = 1) }
+                    OutlinedButton(onClick = { menu = true }) { Text(if (group.isEmpty()) "All groups" else group, maxLines = 1, softWrap = false) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("All groups") }, onClick = { group = ""; menu = false })
                         groups.forEach { g -> DropdownMenuItem(text = { Text(g) }, onClick = { group = g; menu = false }) }
                     }
                 }
             }
-            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(selected = favOnly, onClick = { favOnly = !favOnly }, label = { Text("Favorites") })
-                Spacer(Modifier.width(8.dp))
-                FilterChip(selected = hideDead, onClick = { hideDead = !hideDead; prefs.edit().putBoolean("hide", hideDead).apply() }, label = { Text("Hide dead") })
-                Spacer(Modifier.width(8.dp))
-                TextButton(onClick = { deadChannelsOpen = true }) { Text("Dead channels (${dead.size})") }
-                TextButton(onClick = { dead = emptySet(); prefs.edit().putStringSet("dead", dead).apply(); testingDeadUrl = null; testedDeadUrl = null }) { Text("Reset dead") }
-                TextButton(onClick = { removed = emptySet(); prefs.edit().putStringSet("removed_channels", removed).apply() }) { Text("Restore removed") }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(selected = favOnly, onClick = { favOnly = !favOnly }, label = { Text("Favorites", maxLines = 1, softWrap = false) })
+                FilterChip(selected = hideDead, onClick = { hideDead = !hideDead; prefs.edit().putBoolean("hide", hideDead).apply() }, label = { Text("Hide dead", maxLines = 1, softWrap = false) })
+                Box {
+                    TextButton(onClick = { moreMenu = true }) { Text("More ▾", maxLines = 1, softWrap = false) }
+                    DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Dead channels (${deadChannels.size})") },
+                            onClick = { deadChannelsOpen = true; moreMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Reset dead") },
+                            onClick = {
+                                dead = emptySet()
+                                prefs.edit().putStringSet("dead", dead).apply()
+                                testingDeadUrl = null
+                                testedDeadUrl = null
+                                moreMenu = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Restore removed") },
+                            onClick = {
+                                removed = emptySet()
+                                prefs.edit().putStringSet("removed_channels", removed).apply()
+                                moreMenu = false
+                            }
+                        )
+                    }
+                }
             }
             Text("${visible.size} channels", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
             LazyColumn(Modifier.weight(1f)) {
