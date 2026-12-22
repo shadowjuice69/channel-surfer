@@ -222,6 +222,8 @@ fun App() {
         media3Player.addListener(object : Media3Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Media3Player.STATE_READY && useMedia3) {
+                    media3RetryAttempt = 0
+                    media3RetryScheduled = false
                     status = "Playing ${current?.name ?: ""}"
                 }
             }
@@ -229,22 +231,39 @@ fun App() {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 val channel = current ?: return
                 if (!useMedia3 || media3RetryScheduled) return
-                media3RetryScheduled = true
-                media3RetryAttempt = (media3RetryAttempt + 1).coerceAtMost(6)
-                val waitMs = (1000L shl (media3RetryAttempt - 1)).coerceAtMost(30000L)
-                status = "HLS interrupted. Reconnecting to ${channel.name}..."
-                scope.launch {
-                    delay(waitMs)
-                    if (useMedia3 && current?.url == channel.url) {
-                        val item = media3Player.currentMediaItem
-                        if (item != null) {
-                            media3Player.stop()
-                            media3Player.setMediaItem(item)
-                            media3Player.prepare()
-                            media3Player.playWhenReady = true
+                if (media3RetryAttempt < 3) {
+                    media3RetryAttempt += 1
+                    media3RetryScheduled = true
+                    val waitMs = (1000L shl (media3RetryAttempt - 1)).coerceAtMost(30000L)
+                    status = "HLS interrupted. Reconnecting to ${channel.name} (attempt ${media3RetryAttempt} of 3)..."
+                    scope.launch {
+                        delay(waitMs)
+                        if (useMedia3 && current?.url == channel.url) {
+                            val item = media3Player.currentMediaItem
+                            if (item != null) {
+                                media3Player.stop()
+                                media3Player.setMediaItem(item)
+                                media3Player.prepare()
+                                media3Player.playWhenReady = true
+                            }
+                        }
+                        media3RetryScheduled = false
+                    }
+                } else {
+                    dead = dead + channel.url
+                    prefs.edit().putStringSet("dead", dead).apply()
+                    media3RetryScheduled = false
+                    status = "${channel.name} could not reconnect after 3 attempts." +
+                        if (autoSkip) " Trying the next one..." else ""
+                    val alt = channels.firstOrNull { it.id == channel.id && it.url !in dead }
+                    if (autoSkip) {
+                        scope.launch {
+                            delay(1000L)
+                            if (current?.url == channel.url) {
+                                if (alt != null) play(alt) else step(1)
+                            }
                         }
                     }
-                    media3RetryScheduled = false
                 }
             }
         })
