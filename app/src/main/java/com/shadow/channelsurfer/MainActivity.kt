@@ -428,12 +428,34 @@ fun App() {
                 ) { Text(if (fullScreen) "Exit full screen" else "Full screen") }
             }
             if (!fullScreen) {
-            Text(
-                current?.name ?: "Pick a channel",
-                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    current?.name ?: "Pick a channel",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                current?.let { channel ->
+                    val isHls = channel.url.contains(".m3u8", ignoreCase = true) ||
+                        channel.url.contains("format=m3u8", ignoreCase = true) ||
+                        channel.url.contains("type=hls", ignoreCase = true)
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Text(
+                            if (isHls) "HLS" else "Direct",
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
             Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { step(-1) }) { Text("Prev") }
                 Spacer(Modifier.width(8.dp))
