@@ -115,19 +115,19 @@ fun App() {
             (group.isEmpty() || c.group == group) &&
                 (!favOnly || c.id in favs) &&
                 (query.isBlank() || c.name.contains(query, ignoreCase = true)) &&
-                (countryFilter.isEmpty() || (countryFilter == "UNKNOWN" && c.country.isBlank()) || c.country == countryFilter) &&
+                (countryFilter.isEmpty() || (countryFilter == "UNKNOWN" && c.country.isBlank()) || countryFilter in c.country.split(';')) &&
                 !(hideDead && !favOnly && c.url in dead && c != current) &&
                 c.url !in removed
         }.sortedBy { c ->
             when {
-                preferredCountry.isNotBlank() && c.country == preferredCountry -> 0
+                preferredCountry.isNotBlank() && preferredCountry in c.country.split(';') -> 0
                 c.country.isBlank() -> 2
                 else -> 1
             }
         }
     }
     val groups = remember(channels) { channels.map { it.group }.distinct().sorted() }
-    val availableCountries = remember(channels) { channels.map { it.country }.filter { it.isNotBlank() }.distinct().sortedBy { countryName(it) } }
+    val availableCountries = remember(channels) { channels.flatMap { it.country.split(';') }.filter { it.isNotBlank() }.distinct().sortedBy { countryName(it) } }
     val countryOptions = remember { Locale.getISOCountries().map { it to Locale("", it).displayCountry }.filter { it.second.isNotBlank() }.sortedBy { it.second } }
     val shownCountryOptions = remember(countryOptions, countrySearch) { countryOptions.filter { it.second.contains(countrySearch, ignoreCase = true) || it.first.contains(countrySearch, ignoreCase = true) } }
     val deadChannels = remember(channels, dead) { channels.filter { it.url in dead } }
@@ -719,10 +719,14 @@ private fun countryFlag(code: String): String {
 }
 
 private fun normalizeCountry(raw: String): String {
-    val value = raw.split(',', ';').firstOrNull()?.trim().orEmpty()
-    if (value.isBlank()) return ""
-    if (value.length == 2 && value.all { it.isLetter() }) return value.uppercase()
-    return Locale.getISOCountries().firstOrNull { Locale("", it).displayCountry.equals(value, ignoreCase = true) } ?: ""
+    return raw.split(',', ';').mapNotNull { part ->
+        val value = part.trim()
+        when {
+            value.isBlank() -> null
+            value.length == 2 && value.all { it.isLetter() } -> value.uppercase()
+            else -> Locale.getISOCountries().firstOrNull { Locale("", it).displayCountry.equals(value, ignoreCase = true) }
+        }
+    }.distinct().joinToString(";")
 }
 
 object M3u {
