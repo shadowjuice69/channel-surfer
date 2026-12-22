@@ -94,12 +94,15 @@ fun App() {
     var testedDeadUrl by remember { mutableStateOf<String?>(null) }
     var customPlaylists by remember { mutableStateOf(decodeSavedPlaylists(prefs.getString("custom_playlists", "[]") ?: "[]")) }
     var preferredCountry by remember { mutableStateOf(prefs.getString("preferred_country", "") ?: "") }
+    var preferredLanguage by remember { mutableStateOf(prefs.getString("preferred_language", "") ?: "") }
     var countryFilter by remember { mutableStateOf("") }
     var countryMenu by remember { mutableStateOf(false) }
     var countryPickerOpen by remember { mutableStateOf(false) }
     var countrySearch by remember { mutableStateOf("") }
     var languageFilter by remember { mutableStateOf("") }
     var languageMenu by remember { mutableStateOf(false) }
+    var languagePickerOpen by remember { mutableStateOf(false) }
+    var languageSearch by remember { mutableStateOf("") }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
@@ -112,7 +115,7 @@ fun App() {
             .build()
     }
 
-    val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current, preferredCountry, countryFilter, languageFilter) {
+    val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current, preferredCountry, preferredLanguage, countryFilter, languageFilter) {
         channels.filter { c ->
             (group.isEmpty() || c.group == group) &&
                 (!favOnly || c.id in favs) &&
@@ -122,10 +125,14 @@ fun App() {
                 !(hideDead && !favOnly && c.url in dead && c != current) &&
                 c.url !in removed
         }.sortedBy { c ->
+            val matchesCountry = preferredCountry.isNotBlank() && preferredCountry in c.country.split(';')
+            val matchesLanguage = preferredLanguage.isNotBlank() && preferredLanguage in c.language.split(';')
             when {
-                preferredCountry.isNotBlank() && preferredCountry in c.country.split(';') -> 0
-                c.country.isBlank() -> 2
-                else -> 1
+                matchesCountry && matchesLanguage -> 0
+                matchesCountry -> 1
+                matchesLanguage -> 2
+                c.country.isBlank() -> 4
+                else -> 3
             }
         }
     }
@@ -134,6 +141,8 @@ fun App() {
     val countryOptions = remember { Locale.getISOCountries().map { it to Locale("", it).displayCountry }.filter { it.second.isNotBlank() }.sortedBy { it.second } }
     val shownCountryOptions = remember(countryOptions, countrySearch) { countryOptions.filter { it.second.contains(countrySearch, ignoreCase = true) || it.first.contains(countrySearch, ignoreCase = true) } }
     val availableLanguages = remember(channels) { channels.flatMap { it.language.split(';') }.filter { it.isNotBlank() }.distinct().sortedBy { languageName(it) } }
+    val preferredLanguageOptions = remember { Locale.getISOLanguages().distinct().map { it to languageName(it) }.filter { it.second.isNotBlank() }.sortedBy { it.second } }
+    val shownLanguageOptions = remember(preferredLanguageOptions, languageSearch) { preferredLanguageOptions.filter { it.second.contains(languageSearch, ignoreCase = true) || it.first.contains(languageSearch, ignoreCase = true) } }
     val deadChannels = remember(channels, dead) { channels.filter { it.url in dead } }
 
     fun play(c: Channel, isReconnect: Boolean = false) {
@@ -568,8 +577,11 @@ fun App() {
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
-                Box(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { languagePickerOpen = true }, modifier = Modifier.weight(1f)) {
+                    Text(if (preferredLanguage.isBlank()) "Set preferred language" else "Prefer: ${languageName(preferredLanguage)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Box(Modifier.weight(1f)) {
                     OutlinedButton(onClick = { languageMenu = true }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (languageFilter.isBlank()) "All languages" else if (languageFilter == "UNKNOWN") "Unknown language" else languageName(languageFilter), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -664,6 +676,30 @@ fun App() {
         },
         confirmButton = { TextButton(onClick = { countryPickerOpen = false; countrySearch = "" }) { Text("Close") } },
         dismissButton = { TextButton(onClick = { preferredCountry = ""; prefs.edit().remove("preferred_country").apply(); countryPickerOpen = false; countrySearch = "" }) { Text("Clear preference") } }
+    )
+    if (languagePickerOpen) AlertDialog(
+        onDismissRequest = { languagePickerOpen = false; languageSearch = "" },
+        title = { Text("Preferred language") },
+        text = {
+            Column {
+                Text("Channels in this language will appear first. Other languages and channels with unknown language remain available.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(languageSearch, { languageSearch = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search languages") })
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    items(shownLanguageOptions, key = { it.first }) { (code, name) ->
+                        TextButton(onClick = {
+                            preferredLanguage = code
+                            prefs.edit().putString("preferred_language", code).apply()
+                            languagePickerOpen = false
+                            languageSearch = ""
+                            status = "$name channels will be prioritized."
+                        }, modifier = Modifier.fillMaxWidth()) { Text(name, modifier = Modifier.fillMaxWidth()) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { languagePickerOpen = false; languageSearch = "" }) { Text("Close") } },
+        dismissButton = { TextButton(onClick = { preferredLanguage = ""; prefs.edit().remove("preferred_language").apply(); languagePickerOpen = false; languageSearch = "" }) { Text("Clear preference") } }
     )
     if (updaterOpen) UpdaterDialog(onDismiss = { updaterOpen = false })
     if (catalogOpen) PlaylistCatalogDialog(
