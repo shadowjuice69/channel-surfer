@@ -38,6 +38,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.ui.PlayerView
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,6 +93,13 @@ fun App() {
     var testingDeadUrl by remember { mutableStateOf<String?>(null) }
     var testedDeadUrl by remember { mutableStateOf<String?>(null) }
     var customPlaylists by remember { mutableStateOf(decodeSavedPlaylists(prefs.getString("custom_playlists", "[]") ?: "[]")) }
+    var preferredCountry by remember { mutableStateOf(prefs.getString("preferred_country", "") ?: "") }
+    var countryFilter by remember { mutableStateOf("") }
+    var countryMenu by remember { mutableStateOf(false) }
+    var countryPickerOpen by remember { mutableStateOf(false) }
+    var countrySearch by remember { mutableStateOf("") }
+    var languageFilter by remember { mutableStateOf("") }
+    var languageMenu by remember { mutableStateOf(false) }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
@@ -104,16 +112,28 @@ fun App() {
             .build()
     }
 
-    val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current) {
+    val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current, preferredCountry, countryFilter, languageFilter) {
         channels.filter { c ->
             (group.isEmpty() || c.group == group) &&
                 (!favOnly || c.id in favs) &&
                 (query.isBlank() || c.name.contains(query, ignoreCase = true)) &&
+                (countryFilter.isEmpty() || (countryFilter == "UNKNOWN" && c.country.isBlank()) || countryFilter in c.country.split(';')) &&
+                (languageFilter.isEmpty() || (languageFilter == "UNKNOWN" && c.language.isBlank()) || languageFilter in c.language.split(';')) &&
                 !(hideDead && !favOnly && c.url in dead && c != current) &&
                 c.url !in removed
+        }.sortedBy { c ->
+            when {
+                preferredCountry.isNotBlank() && preferredCountry in c.country.split(';') -> 0
+                c.country.isBlank() -> 2
+                else -> 1
+            }
         }
     }
     val groups = remember(channels) { channels.map { it.group }.distinct().sorted() }
+    val availableCountries = remember(channels) { channels.flatMap { it.country.split(';') }.filter { it.isNotBlank() }.distinct().sortedBy { countryName(it) } }
+    val countryOptions = remember { Locale.getISOCountries().map { it to Locale("", it).displayCountry }.filter { it.second.isNotBlank() }.sortedBy { it.second } }
+    val shownCountryOptions = remember(countryOptions, countrySearch) { countryOptions.filter { it.second.contains(countrySearch, ignoreCase = true) || it.first.contains(countrySearch, ignoreCase = true) } }
+    val availableLanguages = remember(channels) { channels.flatMap { it.language.split(';') }.filter { it.isNotBlank() }.distinct().sortedBy { languageName(it) } }
     val deadChannels = remember(channels, dead) { channels.filter { it.url in dead } }
 
     fun play(c: Channel, isReconnect: Boolean = false) {
@@ -230,6 +250,8 @@ fun App() {
                 }
                 channels = M3u.parse(text)
                 group = ""
+                countryFilter = ""
+                languageFilter = ""
                 prefs.edit().putString("url", target.trim()).apply()
                 val oldFavs = prefs.getStringSet("favs", null)
                 if (oldFavs != null) {
@@ -327,7 +349,21 @@ fun App() {
             libVLC.release()
         }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) {
+        // Built-in presets take precedence over manually saved copies. Remove only
+        // exact URL matches, preserving every unrelated custom playlist.
+        val builtInUrls = presets.map { it.second.trim() }
+        val keptCustomPlaylists = customPlaylists.filterNot { saved ->
+            builtInUrls.any { builtInUrl -> saved.url.trim() == builtInUrl }
+        }
+        if (keptCustomPlaylists.size != customPlaylists.size) {
+            val removedCount = customPlaylists.size - keptCustomPlaylists.size
+            customPlaylists = keptCustomPlaylists
+            prefs.edit().putString("custom_playlists", encodeSavedPlaylists(keptCustomPlaylists)).apply()
+            status = "Updated built-in playlists. Removed $removedCount duplicate saved entries."
+        }
+        load()
+    }
 
     // Watch actual video output, not just VLC's playback clock. TimeChanged can
     // continue firing while the displayed picture is frozen.
@@ -517,6 +553,33 @@ fun App() {
                     }
                 }
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { countryPickerOpen = true }, modifier = Modifier.weight(1f)) {
+                    Text(if (preferredCountry.isBlank()) "Set preferred country" else "Prefer: ${countryFlag(preferredCountry)} ${countryName(preferredCountry)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Box(Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { countryMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (countryFilter.isBlank()) "All countries" else if (countryFilter == "UNKNOWN") "Unknown country" else "${countryFlag(countryFilter)} ${countryName(countryFilter)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    DropdownMenu(expanded = countryMenu, onDismissRequest = { countryMenu = false }) {
+                        DropdownMenuItem(text = { Text("All countries") }, onClick = { countryFilter = ""; countryMenu = false })
+                        availableCountries.forEach { code -> DropdownMenuItem(text = { Text("${countryFlag(code)} ${countryName(code)}") }, onClick = { countryFilter = code; countryMenu = false }) }
+                        if (channels.any { it.country.isBlank() }) DropdownMenuItem(text = { Text("🌐 Unknown country") }, onClick = { countryFilter = "UNKNOWN"; countryMenu = false })
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
+                Box(Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { languageMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (languageFilter.isBlank()) "All languages" else if (languageFilter == "UNKNOWN") "Unknown language" else languageName(languageFilter), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    DropdownMenu(expanded = languageMenu, onDismissRequest = { languageMenu = false }) {
+                        DropdownMenuItem(text = { Text("All languages") }, onClick = { languageFilter = ""; languageMenu = false })
+                        availableLanguages.forEach { code -> DropdownMenuItem(text = { Text(languageName(code)) }, onClick = { languageFilter = code; languageMenu = false }) }
+                        if (channels.any { it.language.isBlank() }) DropdownMenuItem(text = { Text("Unknown language") }, onClick = { languageFilter = "UNKNOWN"; languageMenu = false })
+                    }
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -578,6 +641,30 @@ fun App() {
             }
         }
     }
+    if (countryPickerOpen) AlertDialog(
+        onDismissRequest = { countryPickerOpen = false; countrySearch = "" },
+        title = { Text("Preferred country") },
+        text = {
+            Column {
+                Text("Channels from this country will appear first. Other countries and unknown-country channels remain available.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(countrySearch, { countrySearch = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search countries") })
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    items(shownCountryOptions, key = { it.first }) { (code, name) ->
+                        TextButton(onClick = {
+                            preferredCountry = code
+                            prefs.edit().putString("preferred_country", code).apply()
+                            countryPickerOpen = false
+                            countrySearch = ""
+                            status = "$name channels will be sorted first."
+                        }, modifier = Modifier.fillMaxWidth()) { Text("${countryFlag(code)}  $name", modifier = Modifier.fillMaxWidth()) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { countryPickerOpen = false; countrySearch = "" }) { Text("Close") } },
+        dismissButton = { TextButton(onClick = { preferredCountry = ""; prefs.edit().remove("preferred_country").apply(); countryPickerOpen = false; countrySearch = "" }) { Text("Clear preference") } }
+    )
     if (updaterOpen) UpdaterDialog(onDismiss = { updaterOpen = false })
     if (catalogOpen) PlaylistCatalogDialog(
         onChoose = { _, selectedUrl -> catalogOpen = false; load(selectedUrl) },
@@ -635,19 +722,63 @@ fun App() {
     if (customDialogOpen) CustomPlaylistDialog(
         saved = customPlaylists,
         onSave = { name, savedUrl ->
-            customPlaylists = customPlaylists.filterNot { it.name.equals(name, true) || it.url == savedUrl } + SavedPlaylist(name, savedUrl)
-            prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+            if (customPlaylists.any { it.url.equals(savedUrl, true) }) {
+                status = "That playlist URL is already saved. Your existing playlist was left unchanged."
+            } else {
+                val sameNameCount = customPlaylists.count { it.name.equals(name, true) }
+                val safeName = if (sameNameCount == 0) name else "$name (${sameNameCount + 1})"
+                customPlaylists = customPlaylists + SavedPlaylist(safeName, savedUrl)
+                prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+                status = "$safeName saved."
+            }
         },
         onRemove = { item ->
             customPlaylists = customPlaylists - item
             prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+        },
+        onRename = { item, newName ->
+            val sameNameCount = customPlaylists.count { it.url != item.url && it.name.equals(newName, true) }
+            val safeName = if (sameNameCount == 0) newName else "$newName (${sameNameCount + 1})"
+            customPlaylists = customPlaylists.map { if (it.url == item.url) it.copy(name = safeName) else it }
+            prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+            status = "Playlist renamed to $safeName."
         },
         onDismiss = { customDialogOpen = false }
     )
 }
 
 // ---- Playlist parser ----
-data class Channel(val name: String, val url: String, val logo: String, val group: String, val id: String)
+data class Channel(val name: String, val url: String, val logo: String, val group: String, val id: String, val country: String = "", val language: String = "")
+
+private fun countryName(code: String): String = Locale("", code).displayCountry.ifBlank { code }
+
+private fun languageName(code: String): String = Locale(code).getDisplayLanguage(Locale.getDefault()).ifBlank { code }
+
+private fun countryFlag(code: String): String {
+    if (code.length != 2) return "🌐"
+    return buildString { code.uppercase().forEach { ch -> append(String(Character.toChars(0x1F1E6 + ch.code - 'A'.code))) } }
+}
+
+private fun normalizeLanguage(raw: String): String {
+    return raw.split(',', ';').mapNotNull { part ->
+        val value = part.trim().replace('_', '-')
+        if (value.isBlank()) null else {
+            val primary = value.substringBefore('-').lowercase()
+            Locale.getISOLanguages().firstOrNull { it.equals(primary, ignoreCase = true) }
+        }
+    }.distinct().joinToString(";")
+}
+
+private fun normalizeCountry(raw: String): String {
+    return raw.split(',', ';').mapNotNull { part ->
+        val value = part.trim()
+        when {
+            value.isBlank() -> null
+            value.length == 2 && value.all { it.isLetter() } -> value.uppercase()
+            else -> Locale.getISOCountries().firstOrNull { Locale("", it).displayCountry.equals(value, ignoreCase = true) }
+        }
+    }.distinct().joinToString(";")
+}
 
 object M3u {
     private val attr = Regex("""([\w-]+)="([^"]*)"""")
@@ -658,6 +789,8 @@ object M3u {
         var logo = ""
         var group = ""
         var id = ""
+        var country = ""
+        var language = ""
         var have = false
         for (raw in text.lineSequence()) {
             val l = raw.trim()
@@ -667,9 +800,11 @@ object M3u {
                 group = (a["group-title"] ?: "").split(';').first().ifBlank { "Other" }
                 name = l.substringAfterLast(',').trim()
                 id = (a["tvg-id"] ?: "").ifBlank { name }
+                country = normalizeCountry(a["tvg-country"] ?: a["country"] ?: "")
+                language = normalizeLanguage(a["tvg-language"] ?: a["language"] ?: "")
                 have = true
             } else if (have && l.isNotEmpty() && !l.startsWith("#")) {
-                out.add(Channel(name, l, logo, group, id))
+                out.add(Channel(name, l, logo, group, id, country, language))
                 have = false
             }
         }
@@ -695,5 +830,11 @@ val presets: List<Pair<String, String>> =
         "Australia" to BASE + "countries/au.m3u",
         "All channels, by category" to BASE + "index.category.m3u",
         "All channels, by country" to BASE + "index.country.m3u",
-        "All channels, by language" to BASE + "index.language.m3u"
+        "All channels, by language" to BASE + "index.language.m3u",
+        // Additional public playlist sources. These are optional presets; loading
+        // one does not replace or merge any of the user's saved playlist entries.
+        "Free-TV (global)" to "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8",
+        "Dearbulut (working streams)" to "https://dearbulut.github.io/iptv/playlists/online.m3u",
+        "Nexonic (verified streams)" to "https://nexonic-technologies.github.io/nexonic-iptv/playlists/verified.m3u",
+        "Legal Free IPTV (live TV)" to "https://biskyt.github.io/legalFreeIPTVplaylist/live.m3u"
     ) + categoryNames.map { "Category: $it" to BASE + "categories/" + it.lowercase() + ".m3u" }
