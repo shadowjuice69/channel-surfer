@@ -34,12 +34,15 @@ fun CustomPlaylistDialog(
     saved: List<SavedPlaylist>,
     onSave: (String, String) -> Unit,
     onRemove: (SavedPlaylist) -> Unit,
+    onRename: (SavedPlaylist, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<SavedPlaylist?>(null) }
+    var renameTarget by remember { mutableStateOf<SavedPlaylist?>(null) }
+    var renameValue by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -103,6 +106,7 @@ fun CustomPlaylistDialog(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    TextButton(onClick = { renameTarget = item; renameValue = item.name }) { Text("Rename") }
                                     TextButton(onClick = { deleteTarget = item }) { Text("Delete") }
                                 }
                             }
@@ -128,6 +132,32 @@ fun CustomPlaylistDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename playlist") },
+            text = {
+                OutlinedTextField(
+                    value = renameValue,
+                    onValueChange = { renameValue = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Playlist name") }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val cleanName = renameValue.trim()
+                    if (cleanName.isNotBlank()) {
+                        onRename(target, cleanName)
+                        renameTarget = null
+                    }
+                }, enabled = renameValue.trim().isNotBlank()) { Text("Save name") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
+        )
+    }
 
     deleteTarget?.let { target ->
         AlertDialog(
