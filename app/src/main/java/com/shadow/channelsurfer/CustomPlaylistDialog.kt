@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 data class SavedPlaylist(val name: String, val url: String)
@@ -38,31 +39,82 @@ fun CustomPlaylistDialog(
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<SavedPlaylist?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("My playlists") },
         text = {
-            Column {
-                Text("Save any M3U playlist link here. Your saved links stay on this device.")
-                OutlinedTextField(name, { name = it; error = "" }, modifier = Modifier.fillMaxWidth(),
-                    singleLine = true, label = { Text("Playlist name") })
-                OutlinedTextField(url, { url = it; error = "" }, modifier = Modifier.fillMaxWidth(),
-                    singleLine = true, label = { Text("M3U URL") })
-                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                Spacer(Modifier.height(8.dp))
-                Text("Saved playlists", style = MaterialTheme.typography.titleSmall)
-                LazyColumn(Modifier.heightIn(max = 180.dp)) {
-                    items(saved, key = { it.url }) { item ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column(Modifier.weight(1f)) {
-                                Text(item.name)
-                                Text(item.url, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Save and manage your M3U playlists. Saved links stay on this device.")
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; error = "" },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Playlist name") }
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it; error = "" },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("M3U URL") }
+                )
+                if (error.isNotBlank()) {
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Saved playlists", style = MaterialTheme.typography.titleSmall)
+                    Text("${saved.size} saved", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                if (saved.isEmpty()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Text("No custom playlists saved yet.", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 230.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(saved, key = { it.url }) { item ->
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 12.dp, top = 9.dp, bottom = 9.dp, end = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            item.url,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(onClick = { deleteTarget = item }) { Text("Delete") }
+                                }
                             }
-                            TextButton(onClick = { onRemove(item) }) { Text("Remove") }
                         }
                     }
                 }
+
+                Text(
+                    "Deleting removes only the saved playlist entry from this device. It does not delete the online playlist.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
         confirmButton = {
@@ -76,4 +128,23 @@ fun CustomPlaylistDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete \"${target.name}\"?") },
+            text = {
+                Text("This removes the saved playlist shortcut from Channel Surfer on this device. It will not delete the playlist online or change your other saved playlists.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onRemove(target)
+                    deleteTarget = null
+                }) { Text("Delete playlist") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Keep playlist") }
+            }
+        )
+    }
 }
