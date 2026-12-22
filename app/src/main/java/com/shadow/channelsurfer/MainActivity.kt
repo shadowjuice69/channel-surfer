@@ -38,6 +38,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.ui.PlayerView
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,6 +93,11 @@ fun App() {
     var testingDeadUrl by remember { mutableStateOf<String?>(null) }
     var testedDeadUrl by remember { mutableStateOf<String?>(null) }
     var customPlaylists by remember { mutableStateOf(decodeSavedPlaylists(prefs.getString("custom_playlists", "[]") ?: "[]")) }
+    var preferredCountry by remember { mutableStateOf(prefs.getString("preferred_country", "") ?: "") }
+    var countryFilter by remember { mutableStateOf("") }
+    var countryMenu by remember { mutableStateOf(false) }
+    var countryPickerOpen by remember { mutableStateOf(false) }
+    var countrySearch by remember { mutableStateOf("") }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
@@ -104,16 +110,26 @@ fun App() {
             .build()
     }
 
-    val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current) {
+    val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current, preferredCountry, countryFilter) {
         channels.filter { c ->
             (group.isEmpty() || c.group == group) &&
                 (!favOnly || c.id in favs) &&
                 (query.isBlank() || c.name.contains(query, ignoreCase = true)) &&
+                (countryFilter.isEmpty() || (countryFilter == "UNKNOWN" && c.country.isBlank()) || c.country == countryFilter) &&
                 !(hideDead && !favOnly && c.url in dead && c != current) &&
                 c.url !in removed
+        }.sortedBy { c ->
+            when {
+                preferredCountry.isNotBlank() && c.country == preferredCountry -> 0
+                c.country.isBlank() -> 2
+                else -> 1
+            }
         }
     }
     val groups = remember(channels) { channels.map { it.group }.distinct().sorted() }
+    val availableCountries = remember(channels) { channels.map { it.country }.filter { it.isNotBlank() }.distinct().sortedBy { countryName(it) } }
+    val countryOptions = remember { Locale.getISOCountries().map { it to Locale("", it).displayCountry }.filter { it.second.isNotBlank() }.sortedBy { it.second } }
+    val shownCountryOptions = remember(countryOptions, countrySearch) { countryOptions.filter { it.second.contains(countrySearch, ignoreCase = true) || it.first.contains(countrySearch, ignoreCase = true) } }
     val deadChannels = remember(channels, dead) { channels.filter { it.url in dead } }
 
     fun play(c: Channel, isReconnect: Boolean = false) {
@@ -517,6 +533,21 @@ fun App() {
                     }
                 }
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { countryPickerOpen = true }, modifier = Modifier.weight(1f)) {
+                    Text(if (preferredCountry.isBlank()) "Set preferred country" else "Prefer: ${countryFlag(preferredCountry)} ${countryName(preferredCountry)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Box(Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { countryMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (countryFilter.isBlank()) "All countries" else if (countryFilter == "UNKNOWN") "Unknown country" else "${countryFlag(countryFilter)} ${countryName(countryFilter)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    DropdownMenu(expanded = countryMenu, onDismissRequest = { countryMenu = false }) {
+                        DropdownMenuItem(text = { Text("All countries") }, onClick = { countryFilter = ""; countryMenu = false })
+                        availableCountries.forEach { code -> DropdownMenuItem(text = { Text("${countryFlag(code)} ${countryName(code)}") }, onClick = { countryFilter = code; countryMenu = false }) }
+                        if (channels.any { it.country.isBlank() }) DropdownMenuItem(text = { Text("🌐 Unknown country") }, onClick = { countryFilter = "UNKNOWN"; countryMenu = false })
+                    }
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -578,6 +609,30 @@ fun App() {
             }
         }
     }
+    if (countryPickerOpen) AlertDialog(
+        onDismissRequest = { countryPickerOpen = false; countrySearch = "" },
+        title = { Text("Preferred country") },
+        text = {
+            Column {
+                Text("Channels from this country will appear first. Other countries and unknown-country channels remain available.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(countrySearch, { countrySearch = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search countries") })
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    items(shownCountryOptions, key = { it.first }) { (code, name) ->
+                        TextButton(onClick = {
+                            preferredCountry = code
+                            prefs.edit().putString("preferred_country", code).apply()
+                            countryPickerOpen = false
+                            countrySearch = ""
+                            status = "$name channels will be sorted first."
+                        }, modifier = Modifier.fillMaxWidth()) { Text("${countryFlag(code)}  $name", modifier = Modifier.fillMaxWidth()) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { countryPickerOpen = false; countrySearch = "" }) { Text("Close") } },
+        dismissButton = { TextButton(onClick = { preferredCountry = ""; prefs.edit().remove("preferred_country").apply(); countryPickerOpen = false; countrySearch = "" }) { Text("Clear preference") } }
+    )
     if (updaterOpen) UpdaterDialog(onDismiss = { updaterOpen = false })
     if (catalogOpen) PlaylistCatalogDialog(
         onChoose = { _, selectedUrl -> catalogOpen = false; load(selectedUrl) },
@@ -654,7 +709,21 @@ fun App() {
 }
 
 // ---- Playlist parser ----
-data class Channel(val name: String, val url: String, val logo: String, val group: String, val id: String)
+data class Channel(val name: String, val url: String, val logo: String, val group: String, val id: String, val country: String = "")
+
+private fun countryName(code: String): String = Locale("", code).displayCountry.ifBlank { code }
+
+private fun countryFlag(code: String): String {
+    if (code.length != 2) return "🌐"
+    return buildString { code.uppercase().forEach { ch -> append(String(Character.toChars(0x1F1E6 + ch.code - 'A'.code))) } }
+}
+
+private fun normalizeCountry(raw: String): String {
+    val value = raw.split(',', ';').firstOrNull()?.trim().orEmpty()
+    if (value.isBlank()) return ""
+    if (value.length == 2 && value.all { it.isLetter() }) return value.uppercase()
+    return Locale.getISOCountries().firstOrNull { Locale("", it).displayCountry.equals(value, ignoreCase = true) } ?: ""
+}
 
 object M3u {
     private val attr = Regex("""([\w-]+)="([^"]*)"""")
@@ -665,6 +734,7 @@ object M3u {
         var logo = ""
         var group = ""
         var id = ""
+        var country = ""
         var have = false
         for (raw in text.lineSequence()) {
             val l = raw.trim()
@@ -674,9 +744,10 @@ object M3u {
                 group = (a["group-title"] ?: "").split(';').first().ifBlank { "Other" }
                 name = l.substringAfterLast(',').trim()
                 id = (a["tvg-id"] ?: "").ifBlank { name }
+                country = normalizeCountry(a["tvg-country"] ?: a["country"] ?: "")
                 have = true
             } else if (have && l.isNotEmpty() && !l.startsWith("#")) {
-                out.add(Channel(name, l, logo, group, id))
+                out.add(Channel(name, l, logo, group, id, country))
                 have = false
             }
         }
