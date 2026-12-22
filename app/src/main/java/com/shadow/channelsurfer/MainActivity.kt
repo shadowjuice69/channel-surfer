@@ -349,7 +349,21 @@ fun App() {
             libVLC.release()
         }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) {
+        // Built-in presets take precedence over manually saved copies. Remove only
+        // exact URL matches, preserving every unrelated custom playlist.
+        val builtInUrls = presets.map { it.second.trim() }
+        val keptCustomPlaylists = customPlaylists.filterNot { saved ->
+            builtInUrls.any { builtInUrl -> saved.url.trim().equals(builtInUrl, ignoreCase = true) }
+        }
+        if (keptCustomPlaylists.size != customPlaylists.size) {
+            val removedCount = customPlaylists.size - keptCustomPlaylists.size
+            customPlaylists = keptCustomPlaylists
+            prefs.edit().putString("custom_playlists", encodeSavedPlaylists(keptCustomPlaylists)).apply()
+            status = "Updated built-in playlists. Removed $removedCount duplicate saved entries."
+        }
+        load()
+    }
 
     // Watch actual video output, not just VLC's playback clock. TimeChanged can
     // continue firing while the displayed picture is frozen.
