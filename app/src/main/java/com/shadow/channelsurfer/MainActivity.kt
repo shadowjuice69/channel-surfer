@@ -98,6 +98,8 @@ fun App() {
     var countryMenu by remember { mutableStateOf(false) }
     var countryPickerOpen by remember { mutableStateOf(false) }
     var countrySearch by remember { mutableStateOf("") }
+    var languageFilter by remember { mutableStateOf("") }
+    var languageMenu by remember { mutableStateOf(false) }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
@@ -110,12 +112,13 @@ fun App() {
             .build()
     }
 
-    val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current, preferredCountry, countryFilter) {
+    val visible = remember(channels, group, favOnly, query, hideDead, dead, removed, favs, current, preferredCountry, countryFilter, languageFilter) {
         channels.filter { c ->
             (group.isEmpty() || c.group == group) &&
                 (!favOnly || c.id in favs) &&
                 (query.isBlank() || c.name.contains(query, ignoreCase = true)) &&
                 (countryFilter.isEmpty() || (countryFilter == "UNKNOWN" && c.country.isBlank()) || countryFilter in c.country.split(';')) &&
+                (languageFilter.isEmpty() || (languageFilter == "UNKNOWN" && c.language.isBlank()) || languageFilter in c.language.split(';')) &&
                 !(hideDead && !favOnly && c.url in dead && c != current) &&
                 c.url !in removed
         }.sortedBy { c ->
@@ -130,6 +133,7 @@ fun App() {
     val availableCountries = remember(channels) { channels.flatMap { it.country.split(';') }.filter { it.isNotBlank() }.distinct().sortedBy { countryName(it) } }
     val countryOptions = remember { Locale.getISOCountries().map { it to Locale("", it).displayCountry }.filter { it.second.isNotBlank() }.sortedBy { it.second } }
     val shownCountryOptions = remember(countryOptions, countrySearch) { countryOptions.filter { it.second.contains(countrySearch, ignoreCase = true) || it.first.contains(countrySearch, ignoreCase = true) } }
+    val availableLanguages = remember(channels) { channels.flatMap { it.language.split(';') }.filter { it.isNotBlank() }.distinct().sortedBy { languageName(it) } }
     val deadChannels = remember(channels, dead) { channels.filter { it.url in dead } }
 
     fun play(c: Channel, isReconnect: Boolean = false) {
@@ -247,6 +251,7 @@ fun App() {
                 channels = M3u.parse(text)
                 group = ""
                 countryFilter = ""
+                languageFilter = ""
                 prefs.edit().putString("url", target.trim()).apply()
                 val oldFavs = prefs.getStringSet("favs", null)
                 if (oldFavs != null) {
@@ -549,6 +554,18 @@ fun App() {
                     }
                 }
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
+                Box(Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { languageMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (languageFilter.isBlank()) "All languages" else if (languageFilter == "UNKNOWN") "Unknown language" else languageName(languageFilter), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    DropdownMenu(expanded = languageMenu, onDismissRequest = { languageMenu = false }) {
+                        DropdownMenuItem(text = { Text("All languages") }, onClick = { languageFilter = ""; languageMenu = false })
+                        availableLanguages.forEach { code -> DropdownMenuItem(text = { Text(languageName(code)) }, onClick = { languageFilter = code; languageMenu = false }) }
+                        if (channels.any { it.language.isBlank() }) DropdownMenuItem(text = { Text("Unknown language") }, onClick = { languageFilter = "UNKNOWN"; languageMenu = false })
+                    }
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -717,13 +734,25 @@ fun App() {
 }
 
 // ---- Playlist parser ----
-data class Channel(val name: String, val url: String, val logo: String, val group: String, val id: String, val country: String = "")
+data class Channel(val name: String, val url: String, val logo: String, val group: String, val id: String, val country: String = "", val language: String = "")
 
 private fun countryName(code: String): String = Locale("", code).displayCountry.ifBlank { code }
+
+private fun languageName(code: String): String = Locale(code).getDisplayLanguage(Locale.getDefault()).ifBlank { code }
 
 private fun countryFlag(code: String): String {
     if (code.length != 2) return "🌐"
     return buildString { code.uppercase().forEach { ch -> append(String(Character.toChars(0x1F1E6 + ch.code - 'A'.code))) } }
+}
+
+private fun normalizeLanguage(raw: String): String {
+    return raw.split(',', ';').mapNotNull { part ->
+        val value = part.trim().replace('_', '-')
+        if (value.isBlank()) null else {
+            val primary = value.substringBefore('-').lowercase()
+            Locale.getISOLanguages().firstOrNull { it.equals(primary, ignoreCase = true) }
+        }
+    }.distinct().joinToString(";")
 }
 
 private fun normalizeCountry(raw: String): String {
@@ -747,6 +776,7 @@ object M3u {
         var group = ""
         var id = ""
         var country = ""
+        var language = ""
         var have = false
         for (raw in text.lineSequence()) {
             val l = raw.trim()
@@ -757,9 +787,10 @@ object M3u {
                 name = l.substringAfterLast(',').trim()
                 id = (a["tvg-id"] ?: "").ifBlank { name }
                 country = normalizeCountry(a["tvg-country"] ?: a["country"] ?: "")
+                language = normalizeLanguage(a["tvg-language"] ?: a["language"] ?: "")
                 have = true
             } else if (have && l.isNotEmpty() && !l.startsWith("#")) {
-                out.add(Channel(name, l, logo, group, id, country))
+                out.add(Channel(name, l, logo, group, id, country, language))
                 have = false
             }
         }
