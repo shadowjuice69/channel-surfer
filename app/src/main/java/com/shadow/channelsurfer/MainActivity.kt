@@ -246,6 +246,7 @@ fun App() {
                 }
                 channels = M3u.parse(text)
                 group = ""
+                countryFilter = ""
                 prefs.edit().putString("url", target.trim()).apply()
                 val oldFavs = prefs.getStringSet("favs", null)
                 if (oldFavs != null) {
@@ -703,6 +704,13 @@ fun App() {
         onRemove = { item ->
             customPlaylists = customPlaylists - item
             prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+        },
+        onRename = { item, newName ->
+            val sameNameCount = customPlaylists.count { it.url != item.url && it.name.equals(newName, true) }
+            val safeName = if (sameNameCount == 0) newName else "$newName (${sameNameCount + 1})"
+            customPlaylists = customPlaylists.map { if (it.url == item.url) it.copy(name = safeName) else it }
+            prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+            status = "Playlist renamed to $safeName."
         },
         onDismiss = { customDialogOpen = false }
     )
