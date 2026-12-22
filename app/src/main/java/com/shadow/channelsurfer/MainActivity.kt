@@ -87,6 +87,9 @@ fun App() {
     var updaterOpen by remember { mutableStateOf(false) }
     var catalogOpen by remember { mutableStateOf(false) }
     var customDialogOpen by remember { mutableStateOf(false) }
+    var deadChannelsOpen by remember { mutableStateOf(false) }
+    var testingDeadUrl by remember { mutableStateOf<String?>(null) }
+    var testedDeadUrl by remember { mutableStateOf<String?>(null) }
     var customPlaylists by remember { mutableStateOf(decodeSavedPlaylists(prefs.getString("custom_playlists", "[]") ?: "[]")) }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
@@ -110,6 +113,7 @@ fun App() {
         }
     }
     val groups = remember(channels) { channels.map { it.group }.distinct().sorted() }
+    val deadChannels = remember(channels, dead) { channels.filter { it.url in dead } }
 
     fun play(c: Channel, isReconnect: Boolean = false) {
         if (!isReconnect) {
@@ -155,6 +159,22 @@ fun App() {
         }
     }
 
+    fun testDeadChannel(channel: Channel) {
+        testingDeadUrl = channel.url
+        testedDeadUrl = null
+        deadChannelsOpen = false
+        play(channel)
+        status = "Testing " + channel.name + "... It will stay marked dead unless you restore it."
+    }
+
+    fun restoreDeadChannel(channel: Channel) {
+        dead = dead - channel.url
+        prefs.edit().putStringSet("dead", dead).apply()
+        testingDeadUrl = null
+        testedDeadUrl = null
+        status = channel.name + " restored to the channel list."
+    }
+
     fun step(d: Int) {
         if (visible.isEmpty()) return
         var i = visible.indexOf(current)
@@ -185,6 +205,10 @@ fun App() {
             } else if (!reconnectScheduled) {
                 dead = dead + c.url
                 prefs.edit().putStringSet("dead", dead).apply()
+                if (testingDeadUrl == c.url) {
+                    testingDeadUrl = null
+                    testedDeadUrl = null
+                }
                 status = "${c.name} could not reconnect after 3 attempts." + if (autoSkip) " Trying the next one..." else ""
                 val alt = channels.firstOrNull { it.id == c.id && it.url !in dead }
                 if (autoSkip) scope.launch { delay(1000); if (alt != null) play(alt) else step(1) }
@@ -224,7 +248,13 @@ fun App() {
                 if (playbackState == Media3Player.STATE_READY && useMedia3) {
                     media3RetryAttempt = 0
                     media3RetryScheduled = false
-                    status = "Playing ${current?.name ?: ""}"
+                    val playingChannel = current
+                    if (playingChannel != null && testingDeadUrl == playingChannel.url) {
+                        testedDeadUrl = playingChannel.url
+                        status = "Test successful: " + playingChannel.name + ". Open Dead channels and tap Restore to bring it back."
+                    } else {
+                        status = "Playing ${playingChannel?.name ?: ""}"
+                    }
                 }
             }
 
@@ -253,6 +283,10 @@ fun App() {
                     dead = dead + channel.url
                     prefs.edit().putStringSet("dead", dead).apply()
                     media3RetryScheduled = false
+                    if (testingDeadUrl == channel.url) {
+                        testingDeadUrl = null
+                        testedDeadUrl = null
+                    }
                     status = "${channel.name} could not reconnect after 3 attempts." +
                         if (autoSkip) " Trying the next one..." else ""
                     val alt = channels.firstOrNull { it.id == channel.id && it.url !in dead }
@@ -272,7 +306,13 @@ fun App() {
                 MediaPlayer.Event.Playing -> {
                     reconnectAttempts = 0
                     reconnectScheduled = false
-                    status = "Playing ${current?.name ?: ""}"
+                    val playingChannel = current
+                    if (playingChannel != null && testingDeadUrl == playingChannel.url) {
+                        testedDeadUrl = playingChannel.url
+                        status = "Test successful: " + playingChannel.name + ". Open Dead channels and tap Restore to bring it back."
+                    } else {
+                        status = "Playing ${playingChannel?.name ?: ""}"
+                    }
                 }
                 MediaPlayer.Event.EncounteredError, MediaPlayer.Event.EndReached -> onFail.value()
             }
@@ -455,7 +495,8 @@ fun App() {
                 Spacer(Modifier.width(8.dp))
                 FilterChip(selected = hideDead, onClick = { hideDead = !hideDead; prefs.edit().putBoolean("hide", hideDead).apply() }, label = { Text("Hide dead") })
                 Spacer(Modifier.width(8.dp))
-                TextButton(onClick = { dead = emptySet(); prefs.edit().putStringSet("dead", dead).apply() }) { Text("Reset dead") }
+                TextButton(onClick = { deadChannelsOpen = true }) { Text("Dead channels (${dead.size})") }
+                TextButton(onClick = { dead = emptySet(); prefs.edit().putStringSet("dead", dead).apply(); testingDeadUrl = null; testedDeadUrl = null }) { Text("Reset dead") }
                 TextButton(onClick = { removed = emptySet(); prefs.edit().putStringSet("removed_channels", removed).apply() }) { Text("Restore removed") }
             }
             Text("${visible.size} channels", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
@@ -504,6 +545,38 @@ fun App() {
                 }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { removeTarget = null }) { Text("Cancel") } }
+        )
+    }
+    if (deadChannelsOpen) {
+        AlertDialog(
+            onDismissRequest = { deadChannelsOpen = false },
+            title = { Text("Dead channels") },
+            text = {
+                if (deadChannels.isEmpty()) {
+                    Text("There are no dead channels from this playlist.")
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                        items(deadChannels) { channel ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (testedDeadUrl == channel.url) "Test successful — ready to restore" else "Marked dead",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (testedDeadUrl == channel.url) {
+                                    TextButton(onClick = { restoreDeadChannel(channel) }) { Text("Restore") }
+                                } else {
+                                    TextButton(onClick = { testDeadChannel(channel) }) { Text("Test") }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { deadChannelsOpen = false }) { Text("Close") } }
         )
     }
     if (customDialogOpen) CustomPlaylistDialog(
