@@ -635,8 +635,15 @@ fun App() {
     if (customDialogOpen) CustomPlaylistDialog(
         saved = customPlaylists,
         onSave = { name, savedUrl ->
-            customPlaylists = customPlaylists.filterNot { it.name.equals(name, true) || it.url == savedUrl } + SavedPlaylist(name, savedUrl)
-            prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+            if (customPlaylists.any { it.url.equals(savedUrl, true) }) {
+                status = "That playlist URL is already saved. Your existing playlist was left unchanged."
+            } else {
+                val sameNameCount = customPlaylists.count { it.name.equals(name, true) }
+                val safeName = if (sameNameCount == 0) name else "$name (${sameNameCount + 1})"
+                customPlaylists = customPlaylists + SavedPlaylist(safeName, savedUrl)
+                prefs.edit().putString("custom_playlists", encodeSavedPlaylists(customPlaylists)).apply()
+                status = "$safeName saved."
+            }
         },
         onRemove = { item ->
             customPlaylists = customPlaylists - item
@@ -695,5 +702,11 @@ val presets: List<Pair<String, String>> =
         "Australia" to BASE + "countries/au.m3u",
         "All channels, by category" to BASE + "index.category.m3u",
         "All channels, by country" to BASE + "index.country.m3u",
-        "All channels, by language" to BASE + "index.language.m3u"
+        "All channels, by language" to BASE + "index.language.m3u",
+        // Additional public playlist sources. These are optional presets; loading
+        // one does not replace or merge any of the user's saved playlist entries.
+        "Free-TV (global)" to "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8",
+        "Dearbulut (working streams)" to "https://dearbulut.github.io/iptv/playlists/online.m3u",
+        "Nexonic (verified streams)" to "https://nexonic-technologies.github.io/nexonic-iptv/playlists/verified.m3u",
+        "Legal Free IPTV (live TV)" to "https://biskyt.github.io/legalFreeIPTVplaylist/live.m3u"
     ) + categoryNames.map { "Category: $it" to BASE + "categories/" + it.lowercase() + ".m3u" }
