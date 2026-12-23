@@ -188,9 +188,11 @@ fun App() {
             c.url.contains("format=m3u8", ignoreCase = true) ||
             c.url.contains("type=hls", ignoreCase = true)
         val forceVlcForAudio = hls && c.url in vlcPreferredChannels
-        useMedia3 = hls && !forceVlcForAudio
+        val forceVlcForBoost = hls && volume > 1f && !forceVlcForAudio
+        useMedia3 = hls && !forceVlcForAudio && !forceVlcForBoost
         status = when {
             forceVlcForAudio -> "Using VLC automatically for this channel\u2019s surround audio..."
+            forceVlcForBoost -> "Using VLC to apply volume boost..."
             isReconnect -> "Reconnecting to ${c.name}..."
             else -> "Connecting..."
         }
@@ -223,11 +225,11 @@ fun App() {
 
     // Switch the selected channel to VLC. Remember this choice for HLS channels
     // so returning to the channel (or reopening the app) starts VLC automatically.
-    fun playWithVlc(c: Channel) {
+    fun playWithVlc(c: Channel, rememberChoice: Boolean = true) {
         val hls = c.url.contains(".m3u8", ignoreCase = true) ||
             c.url.contains("format=m3u8", ignoreCase = true) ||
             c.url.contains("type=hls", ignoreCase = true)
-        if (hls) {
+        if (hls && rememberChoice) {
             vlcPreferredChannels = vlcPreferredChannels + c.url
             prefs.edit().putStringSet("vlc_audio_channels", vlcPreferredChannels).apply()
         }
@@ -237,12 +239,12 @@ fun App() {
         val media = Media(libVLC, Uri.parse(c.url))
         player.media = media
         media.release()
-        player.volume = (volume * 100).toInt()
+        player.volume = (volume * 100).toInt().coerceIn(0, 200)
         player.play()
-        status = if (hls) {
-            "Using VLC for " + c.name + ". This choice is saved for next time."
-        } else {
-            "Trying " + c.name + " with VLC..."
+        status = when {
+            hls && rememberChoice -> "Using VLC for " + c.name + ". This choice is saved for next time."
+            hls -> "Using VLC to boost volume for " + c.name + "."
+            else -> "Trying " + c.name + " with VLC..."
         }
     }
 
@@ -697,10 +699,17 @@ fun App() {
                 Spacer(Modifier.width(8.dp))
                 FilterChip(selected = autoSkip, onClick = { autoSkip = !autoSkip }, label = { Text("Auto-skip") })
                 Spacer(Modifier.width(12.dp))
+                Text("Vol ${(volume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
                 Slider(
-                    value = volume,
-                    onValueChange = { volume = it; player.volume = (it * 100).toInt(); media3Player.volume = it },
+                    value = volume.coerceIn(0f, 2f),
+                    onValueChange = {
+                        volume = it
+                        player.volume = (it * 100).toInt().coerceIn(0, 200)
+                        media3Player.volume = it.coerceAtMost(1f)
+                        if (it > 1f && useMedia3) current?.let { channel -> playWithVlc(channel, rememberChoice = false) }
+                    },
                     onValueChangeFinished = { prefs.edit().putFloat("vol", volume).apply() },
+                    valueRange = 0f..2f,
                     modifier = Modifier.weight(1f)
                 )
             }
