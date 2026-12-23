@@ -41,6 +41,8 @@ import androidx.media3.common.Player as Media3Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.TrackSelectionDialogBuilder
 import java.net.HttpURLConnection
@@ -124,7 +126,16 @@ fun App() {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(20000, 60000, 3000, 7000)
             .build()
+        // Prefer stereo-compatible HLS audio when a station provides both
+        // stereo and multichannel (for example, English 5.1) renditions.
+        val trackSelector = DefaultTrackSelector(ctx).apply {
+            setParameters(buildUponParameters().setMaxAudioChannelCount(2))
+        }
+        val renderersFactory = DefaultRenderersFactory(ctx)
+            .setEnableDecoderFallback(true)
         ExoPlayer.Builder(ctx)
+            .setRenderersFactory(renderersFactory)
+            .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .build()
     }
