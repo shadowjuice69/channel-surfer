@@ -214,6 +214,19 @@ fun App() {
         }
     }
 
+    // Switch only the selected HLS channel to VLC. Media3 remains the default.
+    fun playWithVlc(c: Channel) {
+        useMedia3 = false
+        media3Player.stop()
+        player.detachViews()
+        val media = Media(libVLC, Uri.parse(c.url))
+        player.media = media
+        media.release()
+        player.volume = (volume * 100).toInt()
+        player.play()
+        status = "Trying " + c.name + " with VLC..."
+    }
+
     fun testDeadChannel(channel: Channel) {
         testingDeadUrl = channel.url
         testedDeadUrl = null
@@ -368,6 +381,18 @@ fun App() {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 val channel = current ?: return
                 if (!useMedia3 || media3RetryScheduled) return
+                // Route codec/decoder failures to VLC; keep network errors on Media3 retries.
+                val errorDetails = generateSequence<Throwable>(error) { it.cause }
+                    .joinToString(" ") { it.message.orEmpty() }
+                    .lowercase()
+                val audioCodecFailure = listOf(
+                    "decoder", "audio", "renderer", "unsupported", "e-ac3", "ac-3", "ac3"
+                ).any { it in errorDetails }
+                if (audioCodecFailure) {
+                    status = "Media3 could not decode this stream. Trying VLC..."
+                    playWithVlc(channel)
+                    return
+                }
                 if (!networkAvailable) {
                     status = "Internet connection unavailable. Waiting to reconnect..."
                     return
@@ -632,6 +657,9 @@ fun App() {
                 )
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (useMedia3 && current?.let { it.url.contains(".m3u8", true) || it.url.contains("format=m3u8", true) || it.url.contains("type=hls", true) } == true) {
+                    TextButton(onClick = { current?.let { playWithVlc(it) } }) { Text("Play with VLC") }
+                }
                 TextButton(onClick = {
                     if (useMedia3) TrackSelectionDialogBuilder(ctx, "Video quality", media3Player, C.TRACK_TYPE_VIDEO).build().show()
                     else status = "This direct stream controls its own quality."
