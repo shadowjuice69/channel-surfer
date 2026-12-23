@@ -36,6 +36,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 import androidx.media3.common.MediaItem
 import androidx.media3.common.C
 import androidx.media3.common.VideoSize
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.common.Player as Media3Player
 import androidx.media3.common.util.UnstableApi
@@ -88,6 +89,7 @@ fun App() {
     var nextStallRecoveryAt by remember { mutableLongStateOf(0L) }
     var stallRecoveryScheduled by remember { mutableStateOf(false) }
     var useMedia3 by remember { mutableStateOf(false) }
+    var vlcPreferredChannels by remember { mutableStateOf(prefs.getStringSet("vlc_audio_channels", emptySet())!!.toSet()) }
     var media3RetryAttempt by remember { mutableIntStateOf(0) }
     var media3RetryScheduled by remember { mutableStateOf(false) }
     var networkAvailable by remember { mutableStateOf(hasValidatedInternet(ctx)) }
@@ -185,9 +187,14 @@ fun App() {
         val hls = c.url.contains(".m3u8", ignoreCase = true) ||
             c.url.contains("format=m3u8", ignoreCase = true) ||
             c.url.contains("type=hls", ignoreCase = true)
-        useMedia3 = hls
-        status = if (isReconnect) "Reconnecting to ${c.name}..." else "Connecting..."
-        if (hls) {
+        val forceVlcForAudio = hls && c.url in vlcPreferredChannels
+        useMedia3 = hls && !forceVlcForAudio
+        status = when {
+            forceVlcForAudio -> "Using VLC automatically for this channel\u2019s surround audio..."
+            isReconnect -> "Reconnecting to ${c.name}..."
+            else -> "Connecting..."
+        }
+        if (hls && !forceVlcForAudio) {
             player.detachViews()
             player.stop()
             val item = MediaItem.Builder()
@@ -209,8 +216,8 @@ fun App() {
             val m = Media(libVLC, Uri.parse(c.url))
             player.media = m
             m.release()
-            player.play()
             player.volume = (volume * 100).toInt()
+            player.play()
         }
     }
 
@@ -360,6 +367,35 @@ fun App() {
         }
         media3Player.addAnalyticsListener(analyticsListener)
         media3Player.addListener(object : Media3Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                val channel = current ?: return
+                if (!useMedia3 || !channel.url.contains(".m3u8", ignoreCase = true) &&
+                    !channel.url.contains("format=m3u8", ignoreCase = true) &&
+                    !channel.url.contains("type=hls", ignoreCase = true)) return
+
+                // Detect the selected AC-3/E-AC-3 5.1 audio track. This is the
+                // format confirmed to play in VLC but not audibly in Media3 on
+                // the target device. Remember only channels that match it.
+                val hasSelectedSurroundAc3 = tracks.groups.any { group ->
+                    group.type == C.TRACK_TYPE_AUDIO && (0 until group.length).any { index ->
+                        if (!group.isTrackSelected(index)) return@any false
+                        val format = group.getTrackFormat(index)
+                        val mime = format.sampleMimeType.orEmpty().lowercase()
+                        val codecs = format.codecs.orEmpty().lowercase()
+                        val ac3 = mime.contains("ac3") || mime.contains("eac3") ||
+                            codecs.contains("ac-3") || codecs.contains("ac3") ||
+                            codecs.contains("ec-3") || codecs.contains("e-ac-3")
+                        ac3 && format.channelCount >= 6
+                    }
+                }
+                if (hasSelectedSurroundAc3) {
+                    vlcPreferredChannels = vlcPreferredChannels + channel.url
+                    prefs.edit().putStringSet("vlc_audio_channels", vlcPreferredChannels).apply()
+                    playWithVlc(channel)
+                    status = "Detected AC-3 5.1 audio. VLC will be used automatically for ${channel.name} from now on."
+                }
+            }
+
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 videoResolution = if (videoSize.width > 0 && videoSize.height > 0) "${videoSize.width} × ${videoSize.height}" else "Unknown"
             }
