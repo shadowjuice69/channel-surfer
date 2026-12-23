@@ -36,7 +36,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 import androidx.media3.common.MediaItem
 import androidx.media3.common.C
 import androidx.media3.common.VideoSize
-import androidx.media3.common.analytics.AnalyticsListener
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.common.Player as Media3Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
