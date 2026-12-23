@@ -2,6 +2,9 @@ package com.shadow.channelsurfer
 
 import android.content.Context
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -31,11 +34,15 @@ import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 import androidx.media3.common.MediaItem
+import androidx.media3.common.C
+import androidx.media3.common.VideoSize
+import androidx.media3.common.analytics.AnalyticsListener
 import androidx.media3.common.Player as Media3Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.TrackSelectionDialogBuilder
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -81,6 +88,13 @@ fun App() {
     var useMedia3 by remember { mutableStateOf(false) }
     var media3RetryAttempt by remember { mutableIntStateOf(0) }
     var media3RetryScheduled by remember { mutableStateOf(false) }
+    var networkAvailable by remember { mutableStateOf(hasValidatedInternet(ctx)) }
+    var media3BufferingSince by remember { mutableLongStateOf(0L) }
+    var media3StallRecoveryAt by remember { mutableLongStateOf(0L) }
+    var videoResolution by remember { mutableStateOf("Unknown") }
+    var estimatedBitrate by remember { mutableLongStateOf(0L) }
+    var diagnosticsOpen by remember { mutableStateOf(false) }
+    var vlcTrackDialog by remember { mutableStateOf("") }
     var volume by remember { mutableStateOf(prefs.getFloat("vol", 1f)) }
     var autoSkip by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
@@ -108,7 +122,7 @@ fun App() {
     val player = remember { MediaPlayer(libVLC) }
     val media3Player = remember {
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15000, 50000, 2500, 5000)
+            .setBufferDurationsMs(20000, 60000, 3000, 7000)
             .build()
         ExoPlayer.Builder(ctx)
             .setLoadControl(loadControl)
@@ -220,6 +234,10 @@ fun App() {
 
     val onFail = rememberUpdatedState<() -> Unit>({
         current?.let { c ->
+            if (!networkAvailable) {
+                status = "Internet connection unavailable. Waiting to reconnect..."
+                return@let
+            }
             if (!reconnectScheduled && reconnectAttempts < 3) {
                 reconnectAttempts += 1
                 reconnectScheduled = true
@@ -275,9 +293,55 @@ fun App() {
     }
 
     DisposableEffect(player, media3Player) {
+        val connectivity = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        fun resumeAfterNetworkRecovery() {
+            val channel = current
+            networkAvailable = true
+            if (channel != null) {
+                status = "Internet restored. Reconnecting to ${channel.name}..."
+                scope.launch {
+                    delay(1200L)
+                    if (networkAvailable && current?.url == channel.url) {
+                        reconnectAttempts = 0
+                        reconnectScheduled = false
+                        media3RetryAttempt = 0
+                        media3RetryScheduled = false
+                        play(channel, isReconnect = true)
+                    }
+                }
+            }
+        }
+        val networkCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                if (!hasValidatedInternet(ctx)) {
+                    networkAvailable = false
+                    status = "Internet connection lost. Waiting for your connection..."
+                }
+            }
+            override fun onAvailable(network: Network) {
+                if (hasValidatedInternet(ctx) && !networkAvailable) resumeAfterNetworkRecovery()
+            }
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (validated && !networkAvailable) resumeAfterNetworkRecovery()
+                else if (!validated) networkAvailable = false
+            }
+        }
+        connectivity.registerDefaultNetworkCallback(networkCallback)
+        val analyticsListener = object : AnalyticsListener {
+            override fun onBandwidthEstimate(eventTime: AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
+                estimatedBitrate = bitrateEstimate
+            }
+        }
+        media3Player.addAnalyticsListener(analyticsListener)
         media3Player.addListener(object : Media3Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoResolution = if (videoSize.width > 0 && videoSize.height > 0) "${videoSize.width} × ${videoSize.height}" else "Unknown"
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Media3Player.STATE_READY && useMedia3) {
+                    media3BufferingSince = 0L
                     media3RetryAttempt = 0
                     media3RetryScheduled = false
                     val playingChannel = current
@@ -293,6 +357,10 @@ fun App() {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 val channel = current ?: return
                 if (!useMedia3 || media3RetryScheduled) return
+                if (!networkAvailable) {
+                    status = "Internet connection unavailable. Waiting to reconnect..."
+                    return
+                }
                 if (media3RetryAttempt < 3) {
                     media3RetryAttempt += 1
                     media3RetryScheduled = true
@@ -350,6 +418,8 @@ fun App() {
             }
         }
         onDispose {
+            connectivity.unregisterNetworkCallback(networkCallback)
+            media3Player.removeAnalyticsListener(analyticsListener)
             player.setEventListener(null)
             player.stop()
             player.detachViews()
@@ -372,6 +442,40 @@ fun App() {
             status = "Updated built-in playlists. Removed $removedCount duplicate saved entries."
         }
         load()
+    }
+
+    // Recover long HLS buffering stalls without marking the channel dead.
+    LaunchedEffect(media3Player, current?.url, useMedia3) {
+        if (!useMedia3) return@LaunchedEffect
+        val watchedUrl = current?.url ?: return@LaunchedEffect
+        while (useMedia3 && current?.url == watchedUrl) {
+            delay(5000L)
+            if (!networkAvailable) continue
+            if (media3Player.playbackState == Media3Player.STATE_BUFFERING) {
+                val now = System.currentTimeMillis()
+                if (media3BufferingSince == 0L) media3BufferingSince = now
+                else if (now - media3BufferingSince >= 25000L && now >= media3StallRecoveryAt && !media3RetryScheduled) {
+                    val channel = current ?: break
+                    media3StallRecoveryAt = now + 60000L
+                    media3RetryScheduled = true
+                    status = "Still buffering. Refreshing the live stream..."
+                    delay(1200L)
+                    if (useMedia3 && current?.url == watchedUrl) {
+                        val item = media3Player.currentMediaItem
+                        if (item != null) {
+                            media3Player.stop()
+                            media3Player.setMediaItem(item)
+                            media3Player.prepare()
+                            media3Player.playWhenReady = true
+                        }
+                    }
+                    media3RetryScheduled = false
+                    media3BufferingSince = 0L
+                }
+            } else {
+                media3BufferingSince = 0L
+            }
+        }
     }
 
     // Watch actual video output, not just VLC's playback clock. TimeChanged can
@@ -516,6 +620,21 @@ fun App() {
                     modifier = Modifier.weight(1f)
                 )
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = {
+                    if (useMedia3) TrackSelectionDialogBuilder(ctx, "Video quality", media3Player, C.TRACK_TYPE_VIDEO).build().show()
+                    else status = "This direct stream controls its own quality."
+                }) { Text("Quality") }
+                TextButton(onClick = {
+                    if (useMedia3) TrackSelectionDialogBuilder(ctx, "Audio track", media3Player, C.TRACK_TYPE_AUDIO).build().show()
+                    else vlcTrackDialog = "audio"
+                }) { Text("Audio") }
+                TextButton(onClick = {
+                    if (useMedia3) TrackSelectionDialogBuilder(ctx, "Subtitles", media3Player, C.TRACK_TYPE_TEXT).build().show()
+                    else vlcTrackDialog = "subtitles"
+                }) { Text("Subtitles") }
+                TextButton(onClick = { diagnosticsOpen = true }) { Text("Info") }
+            }
             Text(status, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -652,6 +771,43 @@ fun App() {
                 }
             }
         }
+    }
+    if (diagnosticsOpen) AlertDialog(
+        onDismissRequest = { diagnosticsOpen = false },
+        title = { Text("Playback information") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Channel: ${current?.name ?: "None"}")
+                Text("Player: ${if (useMedia3) "Media3 / HLS" else "VLC / Direct"}")
+                Text("Video: $videoResolution")
+                Text("Estimated network bitrate: ${if (estimatedBitrate > 0) "${estimatedBitrate / 1000} kbps" else "Measuring..."}")
+                Text("Playback: ${when (if (useMedia3) media3Player.playbackState else -1) { Media3Player.STATE_BUFFERING -> "Buffering"; Media3Player.STATE_READY -> "Ready"; Media3Player.STATE_ENDED -> "Ended"; else -> if (player.isPlaying) "Playing" else "Waiting" }}")
+                Text("Connection: ${if (networkAvailable) "Online" else "Offline / reconnecting"}")
+                Text("HLS uses automatic adaptive quality when the stream provides multiple variants.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = { diagnosticsOpen = false }) { Text("Close") } }
+    )
+    if (vlcTrackDialog.isNotBlank()) {
+        val audioMode = vlcTrackDialog == "audio"
+        val tracks = if (audioMode) player.audioTracks?.toList().orEmpty() else player.spuTracks?.toList().orEmpty()
+        AlertDialog(
+            onDismissRequest = { vlcTrackDialog = "" },
+            title = { Text(if (audioMode) "Audio track" else "Subtitles") },
+            text = {
+                Column {
+                    if (!audioMode) TextButton(onClick = { player.setSpuTrack(-1); vlcTrackDialog = "" }) { Text("Off") }
+                    if (tracks.isEmpty()) Text(if (audioMode) "No alternate audio tracks are provided by this stream." else "No subtitles are provided by this stream.")
+                    tracks.forEach { track ->
+                        TextButton(onClick = {
+                            if (audioMode) player.setAudioTrack(track.id) else player.setSpuTrack(track.id)
+                            vlcTrackDialog = ""
+                        }, modifier = Modifier.fillMaxWidth()) { Text(track.name, modifier = Modifier.fillMaxWidth()) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vlcTrackDialog = "" }) { Text("Close") } }
+        )
     }
     if (countryPickerOpen) AlertDialog(
         onDismissRequest = { countryPickerOpen = false; countrySearch = "" },
@@ -874,3 +1030,11 @@ val presets: List<Pair<String, String>> =
         "Nexonic (verified streams)" to "https://nexonic-technologies.github.io/nexonic-iptv/playlists/verified.m3u",
         "Legal Free IPTV (live TV)" to "https://biskyt.github.io/legalFreeIPTVplaylist/live.m3u"
     ) + categoryNames.map { "Category: $it" to BASE + "categories/" + it.lowercase() + ".m3u" }
+
+private fun hasValidatedInternet(context: Context): Boolean {
+    val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val network = connectivity.activeNetwork ?: return false
+    val capabilities = connectivity.getNetworkCapabilities(network) ?: return false
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
