@@ -221,8 +221,16 @@ fun App() {
         }
     }
 
-    // Switch only the selected HLS channel to VLC. Media3 remains the default.
+    // Switch the selected channel to VLC. Remember this choice for HLS channels
+    // so returning to the channel (or reopening the app) starts VLC automatically.
     fun playWithVlc(c: Channel) {
+        val hls = c.url.contains(".m3u8", ignoreCase = true) ||
+            c.url.contains("format=m3u8", ignoreCase = true) ||
+            c.url.contains("type=hls", ignoreCase = true)
+        if (hls) {
+            vlcPreferredChannels = vlcPreferredChannels + c.url
+            prefs.edit().putStringSet("vlc_audio_channels", vlcPreferredChannels).apply()
+        }
         useMedia3 = false
         media3Player.stop()
         player.detachViews()
@@ -231,7 +239,11 @@ fun App() {
         media.release()
         player.volume = (volume * 100).toInt()
         player.play()
-        status = "Trying " + c.name + " with VLC..."
+        status = if (hls) {
+            "Using VLC for " + c.name + ". This choice is saved for next time."
+        } else {
+            "Trying " + c.name + " with VLC..."
+        }
     }
 
     fun testDeadChannel(channel: Channel) {
