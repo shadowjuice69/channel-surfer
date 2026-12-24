@@ -51,6 +51,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
+      - name: Run player routing regression tests
+        run: gradle testDebugUnitTest --no-daemon
       - name: Build APK
         run: gradle assembleDebug --no-daemon
       - name: Name APK with version

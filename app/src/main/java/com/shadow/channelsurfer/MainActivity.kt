@@ -113,6 +113,8 @@ fun App() {
     var customPlaylists by remember { mutableStateOf(decodeSavedPlaylists(prefs.getString("custom_playlists", "[]") ?: "[]")) }
     var preferredCountry by remember { mutableStateOf(prefs.getString("preferred_country", "") ?: "") }
     var preferredLanguage by remember { mutableStateOf(prefs.getString("preferred_language", "") ?: "") }
+    var preferredVideoQuality by remember { mutableStateOf(prefs.getString("preferred_video_quality", "AUTO") ?: "AUTO") }
+    var videoQualityPickerOpen by remember { mutableStateOf(false) }
     var countryFilter by remember { mutableStateOf("") }
     var countryMenu by remember { mutableStateOf(false) }
     var countryPickerOpen by remember { mutableStateOf(false) }
@@ -121,18 +123,35 @@ fun App() {
     var languageMenu by remember { mutableStateOf(false) }
     var languagePickerOpen by remember { mutableStateOf(false) }
     var languageSearch by remember { mutableStateOf("") }
+    var epgUrls by remember { mutableStateOf(emptyList<String>()) }
+    var guidePrograms by remember { mutableStateOf(emptyList<TvProgram>()) }
+    var guideLoading by remember { mutableStateOf(false) }
+    var guideOpen by remember { mutableStateOf(false) }
+    var epgCacheKey by remember { mutableStateOf("") }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
+    // Keep the selector outside the player remember block so the global quality
+    // preference can update track constraints while playback is active.
+    val trackSelector = remember {
+        DefaultTrackSelector(ctx).apply {
+            // Prefer stereo-compatible HLS audio when a station provides both
+            // stereo and multichannel (for example, English 5.1) renditions.
+            val parameters = buildUponParameters().setMaxAudioChannelCount(2)
+            when (preferredVideoQuality) {
+                "1080P" -> parameters.setMaxVideoSize(1920, 1080)
+                "720P" -> parameters.setMaxVideoSize(1280, 720)
+                "480P" -> parameters.setMaxVideoSize(854, 480)
+                "360P" -> parameters.setMaxVideoSize(640, 360)
+                else -> parameters.clearVideoSizeConstraints()
+            }
+            setParameters(parameters)
+        }
+    }
     val media3Player = remember {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(20000, 60000, 3000, 7000)
             .build()
-        // Prefer stereo-compatible HLS audio when a station provides both
-        // stereo and multichannel (for example, English 5.1) renditions.
-        val trackSelector = DefaultTrackSelector(ctx).apply {
-            setParameters(buildUponParameters().setMaxAudioChannelCount(2))
-        }
         val renderersFactory = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
         ExoPlayer.Builder(ctx)
@@ -172,6 +191,18 @@ fun App() {
     val shownLanguageOptions = remember(preferredLanguageOptions, languageSearch) { preferredLanguageOptions.filter { it.second.contains(languageSearch, ignoreCase = true) || it.first.contains(languageSearch, ignoreCase = true) } }
     val deadChannels = remember(channels, dead) { channels.filter { it.url in dead } }
 
+    fun applyVideoQuality(value: String) {
+        val parameters = trackSelector.buildUponParameters()
+        when (value) {
+            "1080P" -> parameters.setMaxVideoSize(1920, 1080)
+            "720P" -> parameters.setMaxVideoSize(1280, 720)
+            "480P" -> parameters.setMaxVideoSize(854, 480)
+            "360P" -> parameters.setMaxVideoSize(640, 360)
+            else -> parameters.clearVideoSizeConstraints()
+        }
+        trackSelector.setParameters(parameters)
+    }
+
     fun play(c: Channel, isReconnect: Boolean = false) {
         if (!isReconnect) {
             reconnectAttempts = 0
@@ -184,12 +215,15 @@ fun App() {
             media3RetryScheduled = false
         }
         current = c
-        val hls = c.url.contains(".m3u8", ignoreCase = true) ||
-            c.url.contains("format=m3u8", ignoreCase = true) ||
-            c.url.contains("type=hls", ignoreCase = true)
+        val playbackEngine = selectPlaybackEngine(
+            url = c.url,
+            savedVlcPreference = c.url in vlcPreferredChannels,
+            volume = volume
+        )
+        val hls = isHlsStream(c.url)
         val forceVlcForAudio = hls && c.url in vlcPreferredChannels
         val forceVlcForBoost = hls && volume > 1f && !forceVlcForAudio
-        useMedia3 = hls && !forceVlcForAudio && !forceVlcForBoost
+        useMedia3 = playbackEngine == PlaybackEngine.MEDIA3
         status = when {
             forceVlcForAudio -> "Using VLC automatically for this channel\u2019s surround audio..."
             forceVlcForBoost -> "Using VLC to apply volume boost..."
@@ -320,7 +354,14 @@ fun App() {
                     conn.readTimeout = 30000
                     conn.inputStream.bufferedReader().use { it.readText() }
                 }
-                channels = M3u.parse(text)
+                val loadedChannels = M3u.parse(text)
+                val loadedEpgUrls = extractEpgUrls(text)
+                channels = loadedChannels
+                epgUrls = loadedEpgUrls
+                epgCacheKey = if (loadedEpgUrls.isEmpty()) "" else "epg_cache_${loadedEpgUrls.joinToString("|").hashCode()}"
+                val channelIds = loadedChannels.map { it.id }.toSet()
+                guidePrograms = if (epgCacheKey.isBlank()) emptyList() else
+                    decodeGuideCache(prefs.getString(epgCacheKey, "[]") ?: "[]").filter { it.channelId in channelIds }
                 group = ""
                 countryFilter = ""
                 languageFilter = ""
@@ -530,6 +571,30 @@ fun App() {
         load()
     }
 
+    // Guide data refreshes independently of playback. Cached listings remain
+    // visible while a refresh runs; unavailable feeds never affect channel loading.
+    LaunchedEffect(epgUrls, epgCacheKey, channels.map { it.id }.toSet()) {
+        val sourceUrls = epgUrls
+        val cacheKey = epgCacheKey
+        val channelIds = channels.map { it.id }.toSet()
+        if (sourceUrls.isEmpty() || channelIds.isEmpty() || cacheKey.isBlank()) {
+            guideLoading = false
+            return@LaunchedEffect
+        }
+        while (epgUrls == sourceUrls && epgCacheKey == cacheKey) {
+            guideLoading = true
+            val refreshed = withContext(Dispatchers.IO) { downloadXmlTv(sourceUrls, channelIds) }
+            if (epgUrls != sourceUrls || epgCacheKey != cacheKey) break
+            if (refreshed.isNotEmpty()) {
+                guidePrograms = refreshed
+                prefs.edit().putString(cacheKey, encodeGuideCache(refreshed)).apply()
+            }
+            guideLoading = false
+            delay(6L * 60L * 60L * 1000L)
+        }
+        guideLoading = false
+    }
+
     // Recover long HLS buffering stalls without marking the channel dead.
     LaunchedEffect(media3Player, current?.url, useMedia3) {
         if (!useMedia3) return@LaunchedEffect
@@ -730,6 +795,7 @@ fun App() {
                     else vlcTrackDialog = "subtitles"
                 }) { Text("Subtitles") }
                 TextButton(onClick = { diagnosticsOpen = true }) { Text("Info") }
+                TextButton(onClick = { guideOpen = true }, enabled = current != null) { Text("Guide") }
             }
             Text(status, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
             }
@@ -807,6 +873,18 @@ fun App() {
                     }
                 }
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { videoQualityPickerOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    val qualityLabel = when (preferredVideoQuality) {
+                        "1080P" -> "1080p"
+                        "720P" -> "720p"
+                        "480P" -> "480p"
+                        "360P" -> "360p"
+                        else -> "Auto"
+                    }
+                    Text("Video quality: $qualityLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -868,6 +946,74 @@ fun App() {
             }
         }
     }
+    if (guideOpen) {
+        val selected = current
+        val now = System.currentTimeMillis()
+        val channelSchedule = selected?.let { channel -> guidePrograms.filter { it.channelId == channel.id }.sortedBy { it.startMillis } }.orEmpty()
+        val nowProgram = channelSchedule.firstOrNull { it.startMillis <= now && it.endMillis > now }
+        val nextProgram = channelSchedule.firstOrNull { it.startMillis > now }
+        AlertDialog(
+            onDismissRequest = { guideOpen = false },
+            title = { Text("TV Guide — ${selected?.name ?: "Channel"}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when {
+                        selected == null -> Text("Choose a channel to view its guide.")
+                        epgUrls.isEmpty() -> Text("This playlist does not include an XMLTV guide address. Channels will continue playing normally.")
+                        channelSchedule.isEmpty() && guideLoading -> Text("Loading programme information…")
+                        channelSchedule.isEmpty() -> Text("No programme listings were found for this channel. The station may not provide guide data or its tvg-id may not match.")
+                        else -> {
+                            Text("NOW", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(nowProgram?.let { "${formatGuideTime(it.startMillis)}–${formatGuideTime(it.endMillis)}  ${it.title}" } ?: "No current programme listing")
+                            nowProgram?.description?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            Text("NEXT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(nextProgram?.let { "${formatGuideTime(it.startMillis)}  ${it.title}" } ?: "No upcoming programme listing")
+                            HorizontalDivider()
+                            Text("Full schedule", style = MaterialTheme.typography.titleSmall)
+                            LazyColumn(Modifier.heightIn(max = 260.dp)) {
+                                items(channelSchedule) { program ->
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        Text("${formatGuideTime(program.startMillis)}–${formatGuideTime(program.endMillis)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                                        Text(program.title, style = MaterialTheme.typography.bodyMedium)
+                                        if (program.description.isNotBlank()) Text(program.description, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (guideLoading && channelSchedule.isNotEmpty()) Text("Updating guide…", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { guideOpen = false }) { Text("Close") } }
+        )
+    }
+    if (videoQualityPickerOpen) AlertDialog(
+        onDismissRequest = { videoQualityPickerOpen = false },
+        title = { Text("Video quality") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Applies to all channels. A channel must provide multiple adaptive video qualities for this setting to change its resolution. Auto lets the stream choose.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                listOf("AUTO" to "Auto", "1080P" to "1080p", "720P" to "720p", "480P" to "480p", "360P" to "360p").forEach { (value, label) ->
+                    TextButton(
+                        onClick = {
+                            preferredVideoQuality = value
+                            prefs.edit().putString("preferred_video_quality", value).apply()
+                            applyVideoQuality(value)
+                            status = if (value == "AUTO") "Video quality set to Auto." else "Video quality preference set to $label where the stream supports it."
+                            videoQualityPickerOpen = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (preferredVideoQuality == value) "✓  $label" else label, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { videoQualityPickerOpen = false }) { Text("Close") } }
+    )
     if (diagnosticsOpen) AlertDialog(
         onDismissRequest = { diagnosticsOpen = false },
         title = { Text("Playback information") },
@@ -879,7 +1025,7 @@ fun App() {
                 Text("Estimated network bitrate: ${if (estimatedBitrate > 0) "${estimatedBitrate / 1000} kbps" else "Measuring..."}")
                 Text("Playback: ${when (if (useMedia3) media3Player.playbackState else -1) { Media3Player.STATE_BUFFERING -> "Buffering"; Media3Player.STATE_READY -> "Ready"; Media3Player.STATE_ENDED -> "Ended"; else -> if (player.isPlaying) "Playing" else "Waiting" }}")
                 Text("Connection: ${if (networkAvailable) "Online" else "Offline / reconnecting"}")
-                Text("HLS uses automatic adaptive quality when the stream provides multiple variants.", style = MaterialTheme.typography.bodySmall)
+                Text("HLS quality selection is limited to variants provided by the station. The global preference caps Media3 HLS playback; VLC or fixed-quality streams may not expose selectable resolutions.", style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = { TextButton(onClick = { diagnosticsOpen = false }) { Text("Close") } }
