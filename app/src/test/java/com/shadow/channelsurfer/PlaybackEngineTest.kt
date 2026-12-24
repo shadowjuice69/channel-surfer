@@ -59,4 +59,20 @@ class PlaybackEngineTest {
             selectPlaybackEngine("https://example.com/live.m3u8", false, 1.01f)
         )
     }
+
+    @Test
+    fun extractsGuideUrlsFromPlaylistHeader() {
+        assertEquals(
+            listOf("https://example.com/guide.xml", "https://example.com/extra.xml.gz"),
+            extractEpgUrls("""#EXTM3U url-tvg="https://example.com/guide.xml" x-tvg-url="https://example.com/extra.xml.gz"\n#EXTINF:-1 tvg-id="news",News\nhttps://example.com/live.m3u8""")
+        )
+    }
+
+    @Test
+    fun ignoresNonHttpGuideAddresses() {
+        assertEquals(
+            emptyList<String>(),
+            extractEpgUrls("""#EXTM3U url-tvg="file:///guide.xml" """)
+        )
+    }
 }
