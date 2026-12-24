@@ -184,12 +184,15 @@ fun App() {
             media3RetryScheduled = false
         }
         current = c
-        val hls = c.url.contains(".m3u8", ignoreCase = true) ||
-            c.url.contains("format=m3u8", ignoreCase = true) ||
-            c.url.contains("type=hls", ignoreCase = true)
+        val playbackEngine = selectPlaybackEngine(
+            url = c.url,
+            savedVlcPreference = c.url in vlcPreferredChannels,
+            volume = volume
+        )
+        val hls = isHlsStream(c.url)
         val forceVlcForAudio = hls && c.url in vlcPreferredChannels
         val forceVlcForBoost = hls && volume > 1f && !forceVlcForAudio
-        useMedia3 = hls && !forceVlcForAudio && !forceVlcForBoost
+        useMedia3 = playbackEngine == PlaybackEngine.MEDIA3
         status = when {
             forceVlcForAudio -> "Using VLC automatically for this channel\u2019s surround audio..."
             forceVlcForBoost -> "Using VLC to apply volume boost..."
