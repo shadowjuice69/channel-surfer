@@ -11,7 +11,6 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 import java.util.zip.GZIPInputStream
 
 internal data class TvProgram(
@@ -48,7 +47,7 @@ internal fun parseXmlTv(input: InputStream, channelIds: Set<String>, nowMillis: 
     var title = ""
     var description = ""
     var inProgramme = false
-    while (event != XmlPullParser.END_DOCUMENT && results.size < 20000) {
+    while (event != XmlPullParser.END_DOCUMENT && results.size < 3000) {
         when (event) {
             XmlPullParser.START_TAG -> when (parser.name) {
                 "programme" -> {
@@ -111,7 +110,7 @@ internal fun downloadXmlTv(urls: List<String>, channelIds: Set<String>): List<Tv
             connection?.disconnect()
         }
     }
-    return combined.values.sortedBy { it.startMillis }.take(20000)
+    return combined.values.sortedBy { it.startMillis }.take(3000)
 }
 
 internal fun encodeGuideCache(programs: List<TvProgram>): String {
@@ -120,7 +119,7 @@ internal fun encodeGuideCache(programs: List<TvProgram>): String {
         array.put(JSONObject().apply {
             put("id", program.channelId)
             put("title", program.title)
-            put("description", program.description)
+            put("description", program.description.take(300))
             put("start", program.startMillis)
             put("end", program.endMillis)
         })
