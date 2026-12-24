@@ -196,7 +196,7 @@ fun App() {
             isReconnect -> "Reconnecting to ${c.name}..."
             else -> "Connecting..."
         }
-        if (hls && !forceVlcForAudio) {
+        if (useMedia3) {
             player.detachViews()
             player.stop()
             val item = MediaItem.Builder()
