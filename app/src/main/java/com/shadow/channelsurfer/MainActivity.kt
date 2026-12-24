@@ -132,7 +132,15 @@ fun App() {
         DefaultTrackSelector(ctx).apply {
             // Prefer stereo-compatible HLS audio when a station provides both
             // stereo and multichannel (for example, English 5.1) renditions.
-            setParameters(buildUponParameters().setMaxAudioChannelCount(2))
+            val parameters = buildUponParameters().setMaxAudioChannelCount(2)
+            when (preferredVideoQuality) {
+                "1080P" -> parameters.setMaxVideoSize(1920, 1080)
+                "720P" -> parameters.setMaxVideoSize(1280, 720)
+                "480P" -> parameters.setMaxVideoSize(854, 480)
+                "360P" -> parameters.setMaxVideoSize(640, 360)
+                else -> parameters.clearVideoSizeConstraints()
+            }
+            setParameters(parameters)
         }
     }
     val media3Player = remember {
