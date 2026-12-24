@@ -113,6 +113,8 @@ fun App() {
     var customPlaylists by remember { mutableStateOf(decodeSavedPlaylists(prefs.getString("custom_playlists", "[]") ?: "[]")) }
     var preferredCountry by remember { mutableStateOf(prefs.getString("preferred_country", "") ?: "") }
     var preferredLanguage by remember { mutableStateOf(prefs.getString("preferred_language", "") ?: "") }
+    var preferredVideoQuality by remember { mutableStateOf(prefs.getString("preferred_video_quality", "AUTO") ?: "AUTO") }
+    var videoQualityPickerOpen by remember { mutableStateOf(false) }
     var countryFilter by remember { mutableStateOf("") }
     var countryMenu by remember { mutableStateOf(false) }
     var countryPickerOpen by remember { mutableStateOf(false) }
@@ -124,15 +126,19 @@ fun App() {
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
+    // Keep the selector outside the player remember block so the global quality
+    // preference can update track constraints while playback is active.
+    val trackSelector = remember {
+        DefaultTrackSelector(ctx).apply {
+            // Prefer stereo-compatible HLS audio when a station provides both
+            // stereo and multichannel (for example, English 5.1) renditions.
+            setParameters(buildUponParameters().setMaxAudioChannelCount(2))
+        }
+    }
     val media3Player = remember {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(20000, 60000, 3000, 7000)
             .build()
-        // Prefer stereo-compatible HLS audio when a station provides both
-        // stereo and multichannel (for example, English 5.1) renditions.
-        val trackSelector = DefaultTrackSelector(ctx).apply {
-            setParameters(buildUponParameters().setMaxAudioChannelCount(2))
-        }
         val renderersFactory = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
         ExoPlayer.Builder(ctx)
@@ -171,6 +177,18 @@ fun App() {
     val preferredLanguageOptions = remember { Locale.getISOLanguages().distinct().map { it to languageName(it) }.filter { it.second.isNotBlank() }.sortedBy { it.second } }
     val shownLanguageOptions = remember(preferredLanguageOptions, languageSearch) { preferredLanguageOptions.filter { it.second.contains(languageSearch, ignoreCase = true) || it.first.contains(languageSearch, ignoreCase = true) } }
     val deadChannels = remember(channels, dead) { channels.filter { it.url in dead } }
+
+    fun applyVideoQuality(value: String) {
+        val parameters = trackSelector.buildUponParameters()
+        when (value) {
+            "1080P" -> parameters.setMaxVideoSize(1920, 1080)
+            "720P" -> parameters.setMaxVideoSize(1280, 720)
+            "480P" -> parameters.setMaxVideoSize(854, 480)
+            "360P" -> parameters.setMaxVideoSize(640, 360)
+            else -> parameters.clearVideoSizeConstraints()
+        }
+        trackSelector.setParameters(parameters)
+    }
 
     fun play(c: Channel, isReconnect: Boolean = false) {
         if (!isReconnect) {
@@ -810,6 +828,18 @@ fun App() {
                     }
                 }
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { videoQualityPickerOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    val qualityLabel = when (preferredVideoQuality) {
+                        "1080P" -> "1080p"
+                        "720P" -> "720p"
+                        "480P" -> "480p"
+                        "360P" -> "360p"
+                        else -> "Auto"
+                    }
+                    Text("Video quality: $qualityLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -871,6 +901,33 @@ fun App() {
             }
         }
     }
+    if (videoQualityPickerOpen) AlertDialog(
+        onDismissRequest = { videoQualityPickerOpen = false },
+        title = { Text("Video quality") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Applies to all channels. A channel must provide multiple adaptive video qualities for this setting to change its resolution. Auto lets the stream choose.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                listOf("AUTO" to "Auto", "1080P" to "1080p", "720P" to "720p", "480P" to "480p", "360P" to "360p").forEach { (value, label) ->
+                    TextButton(
+                        onClick = {
+                            preferredVideoQuality = value
+                            prefs.edit().putString("preferred_video_quality", value).apply()
+                            applyVideoQuality(value)
+                            status = if (value == "AUTO") "Video quality set to Auto." else "Video quality preference set to $label where the stream supports it."
+                            videoQualityPickerOpen = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (preferredVideoQuality == value) "✓  $label" else label, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { videoQualityPickerOpen = false }) { Text("Close") } }
+    )
     if (diagnosticsOpen) AlertDialog(
         onDismissRequest = { diagnosticsOpen = false },
         title = { Text("Playback information") },
@@ -882,7 +939,7 @@ fun App() {
                 Text("Estimated network bitrate: ${if (estimatedBitrate > 0) "${estimatedBitrate / 1000} kbps" else "Measuring..."}")
                 Text("Playback: ${when (if (useMedia3) media3Player.playbackState else -1) { Media3Player.STATE_BUFFERING -> "Buffering"; Media3Player.STATE_READY -> "Ready"; Media3Player.STATE_ENDED -> "Ended"; else -> if (player.isPlaying) "Playing" else "Waiting" }}")
                 Text("Connection: ${if (networkAvailable) "Online" else "Offline / reconnecting"}")
-                Text("HLS uses automatic adaptive quality when the stream provides multiple variants.", style = MaterialTheme.typography.bodySmall)
+                Text("HLS quality selection is limited to variants provided by the station. The global preference caps Media3 HLS playback; VLC or fixed-quality streams may not expose selectable resolutions.", style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = { TextButton(onClick = { diagnosticsOpen = false }) { Text("Close") } }
