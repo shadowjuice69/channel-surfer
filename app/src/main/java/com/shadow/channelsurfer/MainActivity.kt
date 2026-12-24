@@ -123,6 +123,11 @@ fun App() {
     var languageMenu by remember { mutableStateOf(false) }
     var languagePickerOpen by remember { mutableStateOf(false) }
     var languageSearch by remember { mutableStateOf("") }
+    var epgUrls by remember { mutableStateOf(emptyList<String>()) }
+    var guidePrograms by remember { mutableStateOf(emptyList<TvProgram>()) }
+    var guideLoading by remember { mutableStateOf(false) }
+    var guideOpen by remember { mutableStateOf(false) }
+    var epgCacheKey by remember { mutableStateOf("") }
 
     val libVLC = remember { LibVLC(ctx, arrayListOf("--network-caching=3000", "--http-reconnect")) }
     val player = remember { MediaPlayer(libVLC) }
@@ -349,7 +354,14 @@ fun App() {
                     conn.readTimeout = 30000
                     conn.inputStream.bufferedReader().use { it.readText() }
                 }
-                channels = M3u.parse(text)
+                val loadedChannels = M3u.parse(text)
+                val loadedEpgUrls = extractEpgUrls(text)
+                channels = loadedChannels
+                epgUrls = loadedEpgUrls
+                epgCacheKey = if (loadedEpgUrls.isEmpty()) "" else "epg_cache_${loadedEpgUrls.joinToString("|").hashCode()}"
+                val channelIds = loadedChannels.map { it.id }.toSet()
+                guidePrograms = if (epgCacheKey.isBlank()) emptyList() else
+                    decodeGuideCache(prefs.getString(epgCacheKey, "[]") ?: "[]").filter { it.channelId in channelIds }
                 group = ""
                 countryFilter = ""
                 languageFilter = ""
@@ -559,6 +571,30 @@ fun App() {
         load()
     }
 
+    // Guide data refreshes independently of playback. Cached listings remain
+    // visible while a refresh runs; unavailable feeds never affect channel loading.
+    LaunchedEffect(epgUrls, epgCacheKey, channels.map { it.id }.toSet()) {
+        val sourceUrls = epgUrls
+        val cacheKey = epgCacheKey
+        val channelIds = channels.map { it.id }.toSet()
+        if (sourceUrls.isEmpty() || channelIds.isEmpty() || cacheKey.isBlank()) {
+            guideLoading = false
+            return@LaunchedEffect
+        }
+        while (epgUrls == sourceUrls && epgCacheKey == cacheKey) {
+            guideLoading = true
+            val refreshed = withContext(Dispatchers.IO) { downloadXmlTv(sourceUrls, channelIds) }
+            if (epgUrls != sourceUrls || epgCacheKey != cacheKey) break
+            if (refreshed.isNotEmpty()) {
+                guidePrograms = refreshed
+                prefs.edit().putString(cacheKey, encodeGuideCache(refreshed)).apply()
+            }
+            guideLoading = false
+            delay(6L * 60L * 60L * 1000L)
+        }
+        guideLoading = false
+    }
+
     // Recover long HLS buffering stalls without marking the channel dead.
     LaunchedEffect(media3Player, current?.url, useMedia3) {
         if (!useMedia3) return@LaunchedEffect
@@ -759,6 +795,7 @@ fun App() {
                     else vlcTrackDialog = "subtitles"
                 }) { Text("Subtitles") }
                 TextButton(onClick = { diagnosticsOpen = true }) { Text("Info") }
+                TextButton(onClick = { guideOpen = true }, enabled = current != null) { Text("Guide") }
             }
             Text(status, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
             }
@@ -908,6 +945,47 @@ fun App() {
                 }
             }
         }
+    }
+    if (guideOpen) {
+        val selected = current
+        val now = System.currentTimeMillis()
+        val channelSchedule = selected?.let { channel -> guidePrograms.filter { it.channelId == channel.id }.sortedBy { it.startMillis } }.orEmpty()
+        val nowProgram = channelSchedule.firstOrNull { it.startMillis <= now && it.endMillis > now }
+        val nextProgram = channelSchedule.firstOrNull { it.startMillis > now }
+        AlertDialog(
+            onDismissRequest = { guideOpen = false },
+            title = { Text("TV Guide — ${selected?.name ?: "Channel"}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when {
+                        selected == null -> Text("Choose a channel to view its guide.")
+                        epgUrls.isEmpty() -> Text("This playlist does not include an XMLTV guide address. Channels will continue playing normally.")
+                        channelSchedule.isEmpty() && guideLoading -> Text("Loading programme information…")
+                        channelSchedule.isEmpty() -> Text("No programme listings were found for this channel. The station may not provide guide data or its tvg-id may not match.")
+                        else -> {
+                            Text("NOW", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(nowProgram?.let { "${formatGuideTime(it.startMillis)}–${formatGuideTime(it.endMillis)}  ${it.title}" } ?: "No current programme listing")
+                            nowProgram?.description?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            Text("NEXT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(nextProgram?.let { "${formatGuideTime(it.startMillis)}  ${it.title}" } ?: "No upcoming programme listing")
+                            HorizontalDivider()
+                            Text("Full schedule", style = MaterialTheme.typography.titleSmall)
+                            LazyColumn(Modifier.heightIn(max = 260.dp)) {
+                                items(channelSchedule) { program ->
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        Text("${formatGuideTime(program.startMillis)}–${formatGuideTime(program.endMillis)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                                        Text(program.title, style = MaterialTheme.typography.bodyMedium)
+                                        if (program.description.isNotBlank()) Text(program.description, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (guideLoading && channelSchedule.isNotEmpty()) Text("Updating guide…", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { guideOpen = false }) { Text("Close") } }
+        )
     }
     if (videoQualityPickerOpen) AlertDialog(
         onDismissRequest = { videoQualityPickerOpen = false },
